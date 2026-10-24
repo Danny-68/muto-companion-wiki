@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muto Dashboard</title>
+<style>
+  :root {
+    --bg: #0f1419; --panel: #181f27; --line: #28323d; --text: #e6edf3; --dim: #8b98a5;
+    --ok: #3fb950; --warn: #d29922; --bad: #f85149; --accent: #4493f8;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f6f8; --panel: #ffffff; --line: #d8dee4; --text: #1f2328; --dim: #59636e;
+    --ok: #1a7f37; --warn: #9a6700; --bad: #cf222e; --accent: #0969da;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --bg: #f4f6f8; --panel: #ffffff; --line: #d8dee4; --text: #1f2328; --dim: #59636e;
+      --ok: #1a7f37; --warn: #9a6700; --bad: #cf222e; --accent: #0969da;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-tap-highlight-color: transparent; }
+  body { padding: 10px 16px 16px; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  .pill { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 13px; color: var(--dim); }
+  .pill.ok { color: var(--ok); border-color: var(--ok); }
+  .pill.bad { color: var(--bad); border-color: var(--bad); }
+  .pill.warn { color: var(--warn); border-color: var(--warn); }
+  .spacer { flex: 1; }
+  .fs { min-height: 40px; padding: 0 14px; font: inherit; font-size: 13px; font-weight: 600; color: var(--text); background: transparent;
+    border: 1px solid var(--line); border-radius: 8px; cursor: pointer; touch-action: manipulation; }
+  .fs[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  .fs[hidden] { display: none; }
+  main { display: grid; gap: 10px; grid-template-columns: 1fr; }
+  @media (min-width: 760px) { main { grid-template-columns: 1.25fr 1fr; align-items: start; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 8px; font-weight: 600; }
+  .seg { display: flex; gap: 6px; }
+  .seg button, .btn { flex: 1; min-height: 48px; font: inherit; font-weight: 600; color: var(--text); background: transparent;
+    border: 1px solid var(--line); border-radius: 8px; cursor: pointer; touch-action: manipulation; }
+  .seg button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .seg button[aria-pressed="true"].is-off { background: var(--panel); color: var(--text); border-color: var(--text); }
+  .btn { margin-top: 8px; width: 100%; }
+  .btn[hidden] { display: none; }
+  .frame { margin-top: 8px; aspect-ratio: 4 / 3; max-height: 52vh; width: 100%; background: #000; border-radius: 8px;
+    display: grid; place-items: center; overflow: hidden; border: 1px solid var(--line); }
+  @media (min-width: 760px) { .frame { aspect-ratio: 16 / 10; } }
+  .frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .frame img[hidden], .frame .off[hidden] { display: none; }
+  .frame .off { color: #8b98a5; text-align: center; padding: 12px; }
+  .camstat { margin-top: 6px; color: var(--dim); font-size: 13px; min-height: 18px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
+  .row { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 2px 0; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dim); display: inline-block; margin-right: 6px; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); } .dot.warn { background: var(--warn); }
+  .legs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .leg { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 13px; }
+  .leg b { display: block; font-size: 12px; color: var(--dim); font-weight: 600; }
+  .leg span { font-variant-numeric: tabular-nums; }
+  .log { font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; color: var(--dim); white-space: pre-wrap; word-break: break-word; margin: 0; }
+  .err { color: var(--bad); }
+  .tab { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Muto</h1>
+  <span class="pill" id="mode">modus: …</span>
+  <span class="pill" id="deadman">deadman: …</span>
+  <span class="pill" id="conn">verbinding: …</span>
+  <span class="spacer"></span>
+  <span class="pill" id="clock"></span>
+  <button class="fs" id="b-fs" type="button" aria-pressed="false" title="Schermvullend aan/uit">⛶ Volledig scherm</button>
+</header>
+
+<main>
+  <div>
+    <section>
+      <h2>Camera <span id="camflag" class="pill" style="margin-left:6px">UIT</span></h2>
+      <div class="seg" role="group" aria-label="Camera">
+        <button id="b-off" class="is-off" aria-pressed="true">Uit</button>
+        <button id="b-foto" aria-pressed="false">Foto</button>
+        <button id="b-live" aria-pressed="false">Live</button>
+      </div>
+      <div class="frame" id="frame"><div class="off" id="off">Camera is uit.<br>Kies Foto of Live.</div><img id="img" alt="Camerabeeld" hidden></div>
+      <button class="btn" id="b-shot" hidden>Nieuwe foto</button>
+      <div class="camstat" id="camstat"></div>
+    </section>
+    <section style="margin-top:10px">
+      <h2>Voice-listener (gebeurtenissen)</h2>
+      <pre class="log" id="voice">…</pre>
+    </section>
+  </div>
+
+  <div>
+    <section>
+      <h2>Systemen</h2>
+      <div class="grid2" id="systems"></div>
+    </section>
+    <section style="margin-top:10px">
+      <h2>Pi</h2>
+      <div class="grid2" id="pi"></div>
+    </section>
+    <section style="margin-top:10px">
+      <h2>Servohoeken (graden)</h2>
+      <div class="legs" id="legs"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const state = { camMode: "off", camPhase: "uit", imgSrc: "" };
+
+function dot(cls) { const s = document.createElement("span"); s.className = "dot " + cls; return s; }
+function row(label, ok, text, warn, neutral) {
+  const r = document.createElement("div"); r.className = "row";
+  const l = document.createElement("span"); l.append(dot(warn ? "warn" : ok ? "ok" : neutral ? "" : "bad"), label);
+  const v = document.createElement("span"); v.className = "tab"; v.style.color = "var(--dim)"; v.textContent = text || "";
+  r.append(l, v); return r;
+}
+function pill(el, text, cls) { el.textContent = text; el.className = "pill" + (cls ? " " + cls : ""); }
+function fmtUp(s) { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return (d ? d + "d " : "") + h + "u " + m + "m"; }
+function fmtLeft(s) { return s == null ? "" : Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+
+async function post(mode) {
+  try {
+    const r = await fetch("/api/camera", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }) });
+    return await r.json();
+  } catch (e) { return null; }
+}
+
+function setImage(src) {
+  if (src === state.imgSrc) return;
+  state.imgSrc = src;
+  const img = $("img");
+  if (src) { img.src = src; img.hidden = false; $("off").hidden = true; }
+  else { img.removeAttribute("src"); img.hidden = true; $("off").hidden = false; }   // zonder src sluit de browser de stroom
+}
+
+function renderCamera(c) {
+  const modeChanged = c.mode !== state.camMode || c.phase !== state.camPhase;
+  state.camMode = c.mode; state.camPhase = c.phase;
+  for (const m of ["off", "foto", "live"]) $("b-" + m).setAttribute("aria-pressed", String(c.mode === m));
+  const on = c.mode !== "off";
+  pill($("camflag"), !on ? "UIT" : c.phase === "starten" ? "STARTEN" : c.phase === "fout" ? "FOUT" : c.mode === "live" ? "LIVE" : "FOTO",
+       !on ? "" : c.phase === "fout" ? "bad" : c.phase === "starten" ? "warn" : "ok");
+  $("b-shot").hidden = !(c.mode === "foto" && c.phase === "klaar");
+  let msg = c.message || "";
+  if (c.phase === "starten") msg = (c.mode === "live" ? "Live" : "Foto") + ": camera start, dat kan tot ~1 minuut duren…";
+  if (c.phase === "klaar" && c.seconds_left != null) msg = "Schakelt vanzelf uit over " + fmtLeft(c.seconds_left);
+  $("camstat").textContent = msg;
+  $("camstat").className = "camstat" + (c.phase === "fout" ? " err" : "");
+  if (c.phase === "klaar" && c.mode === "live") setImage("/camera/stream.mjpg?t=" + (state.liveStamp ||= Date.now()));
+  else if (c.phase === "klaar" && c.mode === "foto") { if (modeChanged) shot(); }
+  else { setImage(""); state.liveStamp = null; if (c.phase === "uit" || c.phase === "fout") $("off").textContent = c.phase === "fout" ? "Camera niet beschikbaar." : "Camera is uit. Kies Foto of Live."; }
+}
+function shot() { state.imgSrc = ""; setImage("/camera/photo.jpg?t=" + Date.now()); }
+
+async function refresh() {
+  let s;
+  try { s = await (await fetch("/api/status", { cache: "no-store" })).json(); }
+  catch (e) { pill($("conn"), "verbinding: weg", "bad"); return; }
+  pill($("conn"), "verbinding: ok", "ok");
+  const r = s.robot || {};
+  pill($("mode"), r.error ? "mutod: " + r.error : "modus: " + r.mode, r.error ? "bad" : "");
+  const dm = r.safety && r.safety.deadman_active;
+  pill($("deadman"), "deadman: " + (r.safety ? (dm ? "actief" : "uit") : "?"), r.safety ? (dm ? "ok" : "warn") : "bad");
+  $("clock").textContent = new Date(s.time * 1000).toLocaleTimeString("nl-NL");
+
+  const sys = $("systems"); sys.replaceChildren();
+  const sv = s.services || {};
+  for (const [n, v] of Object.entries(sv)) sys.append(row(n, v === "active", v));
+  if (r.loop) sys.append(row("mutod-lus", r.loop.missed === 0, r.loop.hz + " Hz", r.loop.missed > 0));
+  const st = s.stack || {};
+  sys.append(row("container", !!st.container, st.container ? "aan" : "uit"));
+  for (const [n, up] of Object.entries(st.procs || {})) sys.append(row(n, up, up ? "draait" : "uit", false, true));   // uit is hier normaal, niet fout
+  sys.append(row("Jetson (YOLO)", !!s.jetson, s.jetson ? "bereikbaar" : "niet bereikbaar", false, true));
+  sys.append(row("Ollama (5080)", !!s.ollama, s.ollama ? "bereikbaar" : "niet bereikbaar", false, true));
+
+  const pi = $("pi"); pi.replaceChildren(); const p = s.pi || {};
+  pi.append(row("Temperatuur", p.temp_c != null && p.temp_c < 75, p.temp_c != null ? p.temp_c.toFixed(1) + " °C" : "?", p.temp_c >= 75));
+  pi.append(row("CPU", p.cpu_pct < 90, Math.round(p.cpu_pct) + " %"));
+  pi.append(row("Geheugen", p.mem_pct < 90, Math.round(p.mem_pct) + " %"));
+  pi.append(row("Aan sinds", true, fmtUp(p.uptime_s || 0)));
+
+  const legs = $("legs"); legs.replaceChildren();
+  for (const l of s.legs || []) {
+    const d = document.createElement("div"); d.className = "leg";
+    const b = document.createElement("b"); b.textContent = l.name;
+    const v = document.createElement("span"); v.textContent = l.angles.map((a) => (a == null ? "–" : a)).join(" / ");
+    d.append(b, v); legs.append(d);
+  }
+  $("voice").textContent = (s.voice && s.voice.length ? s.voice : ["(geen gebeurtenissen)"]).join("\n");
+  renderCamera(s.camera);
+}
+
+for (const m of ["off", "foto", "live"]) $("b-" + m).addEventListener("click", async () => {
+  setImage(""); state.liveStamp = null;
+  const c = await post(m); if (c && !c.error) renderCamera(c);
+});
+$("b-shot").addEventListener("click", shot);
+$("img").addEventListener("error", () => { if (state.imgSrc) $("camstat").textContent = "Beeld ophalen mislukt (camera uit of nog niet klaar)."; });
+// Volledig scherm: moet uit een klik komen (browserregel). Verborgen als de browser het niet kan (bv. iPhone-Safari).
+const fsBtn = $("b-fs"), root = document.documentElement;
+const fsOn = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+if (!(root.requestFullscreen || root.webkitRequestFullscreen)) fsBtn.hidden = true;
+function fsRender() { fsBtn.setAttribute("aria-pressed", String(fsOn())); fsBtn.textContent = fsOn() ? "✕ Sluit volledig scherm" : "⛶ Volledig scherm"; }
+fsBtn.addEventListener("click", async () => {
+  try {
+    if (fsOn()) await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    else await (root.requestFullscreen || root.webkitRequestFullscreen).call(root);
+  } catch (e) { fsBtn.textContent = "Volledig scherm niet toegestaan"; }
+});
+document.addEventListener("fullscreenchange", fsRender);
+document.addEventListener("webkitfullscreenchange", fsRender);
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

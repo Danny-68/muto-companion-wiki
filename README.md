@@ -11,6 +11,8 @@ Volledige status/geschiedenis: [docs/muto_companion_overdracht.md](docs/muto_com
 - `perception/` — waarneming: voetcontact, gezichtsdetectie+volgen, LiDAR/dieptecamera-obstakelschatting, front-conventie.
 - `navigation/` — `wander_executor.py`, de novelty-grid-wandelroutine die perceptie+gedrag+beweging combineert.
 - `skills/` — YOLO-objectdetectie-pijplijn (Pi-camera -> Jetson Orin Nano -> afstand+buzzer), LLM-gestuurde skill-selectie met gesproken tekst (`yolo_snapshot_sender.py`), en lokale spraakherkenning met attentiewoord (`voice_stop_listener.py`, v2 met Silero VAD).
+- `gestures/` — expressieve gebaren (`emotions.py`: curious/yes/no/excited/sad via 6-DOF lichaams-IK uit `body_pose.py`, plus het met de hand gepoteerde `sad_tuck` in `muto_poses/`), met een veilige speler die op `stop_epoch` afbreekt. Paden gaan uit van `/home/pi`.
+- `dashboard/` — webdashboard (Flask, poort 8090) voor op de 5080-pc / het 7"-scherm: robotstatus, services, ROS-onderdelen, servohoeken en een camera-schakelaar Uit/Foto/Live (standaard UIT, geen beeld opgeslagen). Zie `dashboard/README.md`.
 - `rl/` — Fase 7: MJCF-modelbouw voor MuJoCo-simulatie, op basis van Yahboom's eigen kinematica-broncode (niet CAD).
 - `deploy/systemd/` — systemd-eenheden voor `mutod` en de spraak-listener (zie de README daarin).
 - `tests/` — offline en live zelftests per laag.

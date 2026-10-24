@@ -141,6 +141,10 @@ class SharedState:
         self.last_error = None
         self.last_move = {"vx": 0.0, "vy": 0.0, "vyaw": 0.0}
         self.last_move_ts = 0.0
+        # 6 okt 2026 (stap B, gebaren): telt EXPLICIETE stop-opdrachten (robot.stop + legacy {"op":"stop"}).
+        # Een lopend lichaamsgebaar (emotions.py) polt dit via robot.state en breekt af zodra het verandert,
+        # zodat een stem-/noodstop het gebaar meteen stopt i.p.v. dat het frames blijft sturen tegen stay_put() in.
+        self.stop_epoch = 0
         self.world = {}  # 20 sep 2026: key -> {"data": ..., "ts": ...}, zie robot.world_update/world_state
 
     def set_angles(self, angles):
@@ -165,6 +169,15 @@ class SharedState:
     def get_last_move(self):
         with self._lock:
             return dict(self.last_move), self.last_move_ts
+
+    def bump_stop_epoch(self) -> int:
+        with self._lock:
+            self.stop_epoch += 1
+            return self.stop_epoch
+
+    def get_stop_epoch(self) -> int:
+        with self._lock:
+            return self.stop_epoch
 
     def update_world(self, key, data):
         with self._lock:
@@ -309,6 +322,7 @@ class Daemon:
                     self.hal.write_leg(cmd["leg"], cmd["angles"], cmd.get("runtime_ms", 200))
                 return {"ok": True, "leg": cmd["leg"], "angles": cmd["angles"]}
             elif op == "stop":
+                self.state.bump_stop_epoch()  # EERST ophogen: een gebaar moet direct merken dat er gestopt is
                 with self.cmd_lock:
                     self.hal.stay_put()
                 self.deadman.touch()
@@ -334,7 +348,7 @@ class Daemon:
             "mode": mode,
             "servos": {str(sid): deg for sid, deg in angles.items()},
             "move": {"requested": [move["vx"], move["vy"], move["vyaw"]]},
-            "safety": {"deadman_active": self.deadman.expired()},
+            "safety": {"deadman_active": self.deadman.expired(), "stop_epoch": self.state.get_stop_epoch()},
             "loop": {"hz": CONTROL_HZ, "age_s": age_s, "missed": 1 if err else 0},
         }
 
@@ -405,6 +419,7 @@ class Daemon:
                 return ipc_types.make_result(req_id, self._build_robot_state())
 
             elif method == ipc_types.ROBOT_STOP:
+                self.state.bump_stop_epoch()  # EERST ophogen, zie SharedState.stop_epoch
                 with self.cmd_lock:
                     self.hal.stay_put()
                 self.deadman.touch()

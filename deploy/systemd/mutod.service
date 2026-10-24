@@ -11,7 +11,7 @@ User=pi
 Group=pi
 WorkingDirectory=/home/pi
 ExecStart=/usr/bin/python3 -m mutod.daemon
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

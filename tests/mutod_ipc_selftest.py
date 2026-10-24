@@ -116,6 +116,22 @@ check("notify_interaction -> mode wordt meteen interaction", resp["result"]["mod
 resp = rpc(d, "robot.headbutt")
 check("onbekende methode -> METHOD_NOT_FOUND", resp.get("error", {}).get("code") == ipc_types.METHOD_NOT_FOUND)
 
+# -- stop_epoch (6 okt 2026, stap B): elke EXPLICIETE stop verhoogt de teller in robot.state, zodat een
+# lopend lichaamsgebaar kan afbreken. Beweging/andere calls mogen hem NIET verhogen. --
+e0 = rpc(d, ipc_types.ROBOT_STATE)["result"]["safety"]["stop_epoch"]
+check("stop_epoch staat in robot.state (int)", isinstance(e0, int))
+rpc(d, ipc_types.ROBOT_MOVE, {"vx": 0.03, "vy": 0.0, "vyaw": 0.0})
+rpc(d, ipc_types.ROBOT_HEALTH)
+check("robot.move/health verhogen stop_epoch NIET", rpc(d, ipc_types.ROBOT_STATE)["result"]["safety"]["stop_epoch"] == e0)
+resp = rpc(d, ipc_types.ROBOT_STOP)
+check("robot.stop -> accepted", resp["result"]["accepted"] is True)
+e1 = rpc(d, ipc_types.ROBOT_STATE)["result"]["safety"]["stop_epoch"]
+check("robot.stop verhoogt stop_epoch met precies 1", e1 == e0 + 1)
+d._handle_command({"op": "stop"})
+e2 = rpc(d, ipc_types.ROBOT_STATE)["result"]["safety"]["stop_epoch"]
+check("legacy {'op':'stop'} verhoogt stop_epoch ook met 1", e2 == e1 + 1)
+check("legacy stop roept stay_put aan", d.hal.calls[-1] == ("stay_put",))
+
 # -- Fase 2's oude {"op": ...}-kanaal blijft apart werken --
 old_resp = d._handle_command({"op": "get_state"})
 check("Fase 2 op-kanaal ongewijzigd (get_state)", old_resp.get("ok") is True and "angles" in old_resp)

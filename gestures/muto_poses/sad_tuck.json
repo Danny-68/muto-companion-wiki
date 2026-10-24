@@ -1,0 +1,25 @@
+{
+ "name": "sad_tuck",
+ "captured": "2026-10-06 20:26:10",
+ "note": "Door de gebruiker met de hand gepost (servo's stroomloos), 'zo klein mogelijk'; hoeken zoals robot.state ze meldt (coxa,femur,tibia per poot). Femurs staan op de mutod-limiet -90.",
+ "servos": {
+  "1": -2,
+  "2": -90,
+  "3": -66,
+  "4": 0,
+  "5": -90,
+  "6": -64,
+  "7": 28,
+  "8": -90,
+  "9": -64,
+  "10": -35,
+  "11": -90,
+  "12": -55,
+  "13": 1,
+  "14": -90,
+  "15": -63,
+  "16": 0,
+  "17": -90,
+  "18": -88
+ }
+}

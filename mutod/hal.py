@@ -67,16 +67,19 @@ class MutoHAL:
         with self._lock:
             try:
                 self._ser.write(protocol.build_write_frame(addr, data))
-            except (serial.SerialException, OSError) as exc:
+            except (serial.SerialException, OSError, termios.error) as exc:
                 raise MutoHALError(f"schrijven naar STM32 mislukt: {exc}") from exc
 
     def _read_frame(self, addr: int, count: int):
+        # 24 okt 2026 (echt incident: kabel van het onderstel losgetrokken): reset_input_buffer() gooit dan
+        # termios.error(5, 'Input/output error'), GEEN OSError/SerialException -- liep ongevangen de control-loop uit
+        # en stopte het hele mutod-proces (met exitcode 0, dus ook geen systemd-herstart). Daarom termios.error erbij.
         with self._lock:
             try:
                 self._ser.reset_input_buffer()
                 self._ser.write(protocol.build_read_frame(addr, count))
                 raw = self._ser.read(protocol.response_size(count))
-            except (serial.SerialException, OSError) as exc:
+            except (serial.SerialException, OSError, termios.error) as exc:
                 raise MutoHALError(f"lezen van STM32 mislukt: {exc}") from exc
         return protocol.parse_response(raw, addr, count)
 

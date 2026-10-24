@@ -1,0 +1,20 @@
+[Unit]
+Description=Muto dashboard (web, poort 8090; camera standaard UIT)
+Documentation=file:///home/pi/dashboard/server.py
+After=network-online.target docker.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/dashboard
+ExecStart=/usr/bin/python3 /home/pi/dashboard/server.py
+Restart=always
+RestartSec=5
+# Bij stoppen (SIGTERM) ruimt server.py de camera op; geef het even de tijd (docker exec).
+TimeoutStopSec=25
+
+[Install]
+WantedBy=multi-user.target

@@ -104,13 +104,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--live", action="store_true", help="stuur ECHTE robot.move-commando's (default: dry-run)")
+    ap.add_argument("--backend", choices=["mutod", "cmdvel"], default="mutod",
+                    help="mutod = STM32-firmware-gait via robot.move; cmdvel = Python-gait (phoenix_driver.py moet draaien)")
     ap.add_argument("--forward-only", action="store_true", help="alleen de vooruit-etappe (geen terug)")
     ap.add_argument("--log", default=None, help="CSV met tijd(unix), etappe, afgelegd, zijwaarts, ruimte per tick")
+    ap.add_argument("--speed", type=float, default=SPEED_MPS, help="loopsnelheid in m/s (0,02..0,06; standaard 0,05)")
     ap.add_argument("--dist", type=float, default=0.25, help="meter per etappe (default 0,25; max 0,5)")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
     dist = min(max(args.dist, 0.05), 0.5)
+    speed = min(max(args.speed, 0.02), 0.06)
 
     import rclpy
     from nav_msgs.msg import Odometry
@@ -146,7 +150,7 @@ def main():
     fmt = lambda v: "geen" if v is None else f"{v:.2f} m"
     print(f"LiDAR-ruimte voor: {fmt(cf)} | achter: {fmt(cb)} | nodig om te starten: {dist + START_MARGIN_M:.2f} m | etappe {dist:.2f} m")
     legs = (("VOORUIT", +1, 0.0),) if args.forward_only else (("VOORUIT", +1, 0.0), ("ACHTERUIT", -1, 180.0))
-    print(f"Plan: ETAPPE 1 vooruit {dist:.2f} m (vx=+{SPEED_MPS})" + ("" if args.forward_only else f", stil, ETAPPE 2 achteruit {dist:.2f} m (vx=-{SPEED_MPS})") + ", stop.")
+    print(f"Plan: ETAPPE 1 vooruit {dist:.2f} m (vx=+{speed:g})" + ("" if args.forward_only else f", stil, ETAPPE 2 achteruit {dist:.2f} m (vx=-{speed:g})") + ", stop.")
     if not leg_ok_to_start(cf, dist):
         print("AFGEBROKEN: te weinig ruimte VOOR de robot voor de vooruit-etappe."); return 3
     if not args.forward_only and not leg_ok_to_start(cb, dist):
@@ -156,6 +160,26 @@ def main():
         return 0
 
     md = Mutod()
+    pub = None
+    if args.backend == "cmdvel":
+        from geometry_msgs.msg import Twist
+        pub = node.create_publisher(Twist, "cmd_vel", 10)
+        time.sleep(0.5)
+
+    def cmdvel(vx):
+        m = Twist(); m.linear.x = float(vx); pub.publish(m)
+
+    def halt(normal):
+        """mutod: robot.stop. cmdvel: eerst nul-snelheid; bij een gewone stop krijgt phoenix_driver tijd voor zijn eigen
+        stop-reeks (debounce + vertraging + neutraal, ca. 4 s) voor robot.stop; bij een noodstop meteen allebei."""
+        if pub is not None:
+            for _ in range(3):
+                cmdvel(0.0); spin(0.05)
+            if normal:
+                t_end = time.monotonic() + 4.5
+                while time.monotonic() < t_end:
+                    cmdvel(0.0); spin(0.1)
+        md.call("robot.stop")
     ok = True
     logf = open(args.log, "w") if args.log else None
     if logf:
@@ -186,16 +210,19 @@ def main():
                     reason = f"geen vooruitgang gedurende {STALL_S:.0f} s"
                 if reason:
                     break
-                r = md.call("robot.move", {"vx": sign * SPEED_MPS, "vy": 0.0, "vyaw": 0.0})
-                if "error" in r:
-                    reason = f"mutod weigert: {r['error']}"; break
+                if pub is not None:
+                    cmdvel(sign * speed)
+                else:
+                    r = md.call("robot.move", {"vx": sign * speed, "vy": 0.0, "vyaw": 0.0})
+                    if "error" in r:
+                        reason = f"mutod weigert: {r['error']}"; break
                 if logf:
                     logf.write(f"{time.time():.3f},{name},{got:.4f},{side:.4f},{'' if c is None else f'{c:.3f}'}\n"); logf.flush()
                 print(f"  {tn - t_leg:5.1f}s  afgelegd {got:+.3f} m  zijwaarts {side:+.3f}  ruimte {fmt(c)}", flush=True)
                 end = tn + TICK_S
                 while time.monotonic() < end:
                     spin(0.02)
-            md.call("robot.stop")
+            halt(normal=reason.startswith("doel bereikt"))
             print(f"--- {name} klaar: {reason} ---", flush=True)
             if not reason.startswith("doel bereikt"):
                 ok = False
@@ -207,6 +234,8 @@ def main():
         if logf:
             logf.close()
         try:
+            if pub is not None:
+                cmdvel(0.0)
             md.call("robot.stop")
         except Exception as exc:
             print("WAARSCHUWING: robot.stop mislukt:", exc)

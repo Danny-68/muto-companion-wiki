@@ -85,11 +85,12 @@ GAITS = {"tripod": TRIPOD, "ripple": RIPPLE, "wave": WAVE, "centipede": CENTIPED
 class PhoenixGait:
     def __init__(self):
         self._speed_ramp = 0.0   # huidige effectieve travel-schaal (accel/decel)
+        self.comp = None          # optioneel: contact_compensator.ContactCompensator (voet stopt met zakken bij contact)
 
     def foot_targets(self, global_phase: float, gait: GaitParams,
                       travel_x: float = 1.0, travel_z: float = 0.0,
                       rotate: float = 0.0, target_speed: float = 1.0,
-                      body_sway: bool = True, body_dip: bool = True):
+                      body_sway: bool = True, body_dip: bool = True, contacts=None):
         # --- Acceleratie/deceleratie: ramp de effectieve travel-schaal ---
         if target_speed > self._speed_ramp:
             self._speed_ramp = min(target_speed, self._speed_ramp + 0.05)   # lineaire ramp
@@ -102,15 +103,21 @@ class PhoenixGait:
         swing_ts = []
         for leg in range(6):
             phase = (global_phase + gait.leg_offsets[leg]) % 1.0
+            sw_t = None
             if phase < gait.swing_frac:
                 t = ease(phase / gait.swing_frac)
                 pos = self._swing(leg, t, gait, travel_x * eff_travel,
                                    travel_z * eff_travel, rotate * eff_travel)
                 swing_ts.append(t)
+                sw_t = t
             else:
                 t = ease((phase - gait.swing_frac) / gait.duty_factor)
                 pos = self._stance(leg, t, gait, travel_x * eff_travel,
                                     travel_z * eff_travel, rotate * eff_travel)
+            # 22 nov 2026: contact-compensatie (alleen voor poten MET schakelaar en alleen als er verse contactgegevens zijn;
+            # anders exact de oude, open-loop baan).
+            if self.comp is not None and contacts is not None and leg in self.comp.legs:
+                pos = self.comp.adjust(leg, sw_t, pos, NEUTRAL_POS[leg][2], contacts.get(leg))
             positions.append(pos)
 
         # --- Snelheidsafhankelijke lift-hoogte ---

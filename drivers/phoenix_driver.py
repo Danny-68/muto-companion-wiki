@@ -38,7 +38,10 @@ KALIBRATIE-STATUS — zie ook PROBLEMS.md:
                              metingen.
 --------------------------------------------------------------------------
 """
+import json
 import math
+import os
+import socket
 import sys
 import threading
 import time
@@ -53,6 +56,15 @@ from std_msgs.msg import Bool
 sys.path.insert(0, '/root')
 from phoenix_gait import PhoenixGait, HardwareInterface, GAITS, NEUTRAL_POS, ease
 from mutod_client import MutodClient, MutodSerialShim
+
+# 22 nov 2026: voetcontact-compensatie (optioneel, env PHOENIX_CONTACT=1). De schakelaars worden op de HOST gelezen door
+# contactd.py (de container heeft geen GPIO-bibliotheek); hier komen alleen de standen binnen. Zonder verse standen: open-loop.
+try:
+    from contact_compensator import ContactCompensator
+except ImportError:
+    ContactCompensator = None
+CONTACT_LEGS = {3: 'LR', 4: 'LM', 5: 'LF'}     # poot-index in PhoenixGait (0=RF,1=RM,2=RR,3=LR,4=LM,5=LF) -> naam in contactd
+CONTACT_STALE_S = 0.25
 
 SERIAL_PORT = '/dev/myserial'  # nog gebruikt in commentaar/logs; de daadwerkelijke
                                 # verbinding loopt nu via mutod (MUTOD_HOST/MUTOD_PORT)
@@ -104,6 +116,53 @@ STOP_DEBOUNCE_S = 0.5
 SETTLING_DURATION_S = 24.0
 
 
+
+class ContactClient(threading.Thread):
+    """Vraagt contactd (host, 127.0.0.1:8421) 100x/s om de standen. snapshot() geeft {poot-index: True/False} of None als de
+    gegevens ontbreken of ouder zijn dan CONTACT_STALE_S (dan loopt de gait open-loop)."""
+
+    def __init__(self, host='127.0.0.1', port=8421, hz=100.0):
+        super().__init__(daemon=True)
+        self.host, self.port, self.period = host, port, 1.0 / hz
+        self._lock = threading.Lock()
+        self._data, self._t = None, 0.0
+        self._halt = threading.Event()
+
+    def run(self):
+        sock, rfile = None, None
+        while not self._halt.is_set():
+            try:
+                if sock is None:
+                    sock = socket.create_connection((self.host, self.port), timeout=1.0)
+                    rfile = sock.makefile('rb')
+                sock.sendall(b'get\n')
+                resp = json.loads(rfile.readline())
+                with self._lock:
+                    self._data, self._t = (None if 'error' in resp else resp), time.monotonic()
+            except (OSError, ValueError):
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                sock, rfile = None, None
+                with self._lock:
+                    self._data = None
+                time.sleep(0.5)
+                continue
+            time.sleep(self.period)
+
+    def snapshot(self):
+        with self._lock:
+            d, t = self._data, self._t
+        if d is None or time.monotonic() - t > CONTACT_STALE_S or d.get('age_ms', 1e9) > CONTACT_STALE_S * 1000:
+            return None
+        return {leg: bool(d.get(name)) for leg, name in CONTACT_LEGS.items() if name in d}
+
+    def stop(self):
+        self._halt.set()
+
+
 def clamp(v, lo, hi):
     return max(lo, min(hi, v))
 
@@ -138,6 +197,30 @@ class PhoenixDriver(Node):
         self.iface = HardwareInterface(exec_time_ms=18, ser=shim)
         self.engine = PhoenixGait()
         self.gait = GAITS['tripod']  # UITSLUITEND tripod, per expliciete eis
+        self.contacts = None
+        self._clog = self._alog = None
+        if os.environ.get('PHOENIX_CONTACT') == '1':
+            if ContactCompensator is None:
+                self.get_logger().error('PHOENIX_CONTACT=1 maar contact_compensator.py ontbreekt: open-loop')
+            else:
+                self.engine.comp = ContactCompensator(CONTACT_LEGS.keys())
+                self.contacts = ContactClient()
+                self.contacts.start()
+                self.get_logger().info('contact-compensatie AAN (LF, LM, LR via contactd; zonder verse standen: open-loop)')
+        _ld = os.environ.get('PHOENIX_LOG_DIR')
+        if _ld:
+            os.makedirs(_ld, exist_ok=True)
+            self._clog = open(os.path.join(_ld, 'compensatie.csv'), 'w')
+            self._clog.write('t_unix,LR_geland,LR_hold_mm,LR_contact,LM_geland,LM_hold_mm,LM_contact,LF_geland,LF_hold_mm,LF_contact\n')
+            self._alog = open(os.path.join(_ld, 'kanteling.csv'), 'w')
+            self._alog.write('t_unix,roll_deg,pitch_deg,yaw_deg\n')
+        # 22 nov 2026: voethoogte van de zwaaibeweging instelbaar via PHOENIX_LIFT_MM (begrensd 20..70 mm; zonder variabele blijft
+        # de 40 mm van TRIPOD). GAITS['tripod'] is een gedeeld object: alleen in DIT proces aangepast. Let op: de snelheids-
+        # afhankelijke lift-schaal die foot_targets() teruggeeft wordt hier niet gebruikt, de hoogte is dus altijd de volle waarde.
+        _lift = os.environ.get('PHOENIX_LIFT_MM')
+        if _lift:
+            self.gait.lift_height = clamp(float(_lift), 20.0, 70.0)
+            self.get_logger().info(f'lift_height = {self.gait.lift_height:.0f} mm (PHOENIX_LIFT_MM)')
 
         self.travel_x = 0.0
         self.travel_y = 0.0  # Fase 6 (12 sep 2026): zijwaarts, zie cb()/PROBLEMS.md-noot hieronder
@@ -212,12 +295,27 @@ class PhoenixDriver(Node):
         # TEST 11 aug 2026 (sway uit tijdens pure rotatie) WEERLEGD -- ratio
         # bleef ~2.4x, vrijwel gelijk aan met sway aan. Teruggezet naar altijd
         # aan. Zie PROBLEMS.md voor de volledige rf2o-overschatting-bevinding.
+        ct = self._contact_snapshot()
         positions, _ = self.engine.foot_targets(
             self.global_phase, self.gait,
             travel_x=travel_x, travel_z=travel_y, rotate=rotate,
-            target_speed=target_speed, body_sway=True, body_dip=True)
+            target_speed=target_speed, body_sway=True, body_dip=True, contacts=ct)
         self.iface.send(positions)
+        self._log_comp(ct)
         self.global_phase = (self.global_phase + DT / self.gait.cycle_time_s) % 1.0
+
+    def _contact_snapshot(self):
+        return self.contacts.snapshot() if self.contacts is not None else None
+
+    def _log_comp(self, ct):
+        if self._clog is None or self.engine.comp is None:
+            return
+        row = [f'{time.time():.3f}']
+        for leg in (3, 4, 5):
+            st = self.engine.comp.state[leg]
+            row += [int(st['planted']), f"{st['hold']:.1f}", '' if ct is None or leg not in ct else int(ct[leg])]
+        self._clog.write(','.join(map(str, row)) + '\n')
+        self._clog.flush()
 
     def _publish_stm32_yaw(self):
         try:
@@ -225,6 +323,9 @@ class PhoenixDriver(Node):
         except (ConnectionError, RuntimeError) as exc:
             self.get_logger().warn(f'read_attitude mislukt: {exc}', throttle_duration_sec=5.0)
             return
+        if self._alog is not None:
+            self._alog.write(f'{time.time():.3f},{attitude["roll_deg"]},{attitude["pitch_deg"]},{attitude["yaw_deg"]}\n')
+            self._alog.flush()
         yaw_rad = math.radians(attitude["yaw_deg"])
         msg = Imu()
         msg.header.stamp = self.get_clock().now().to_msg()
@@ -257,10 +358,11 @@ class PhoenixDriver(Node):
         decel_steps = int(DECEL_DURATION_S * HZ)
         last_pos = None
         for _ in range(decel_steps):
+            ct = self._contact_snapshot()     # compensatie blijft aan tijdens de stop (geen sprong naar de normale hoogte)
             positions, _ = self.engine.foot_targets(
                 self.global_phase, self.gait,
                 travel_x=last_travel_x, travel_z=last_travel_y, rotate=last_rotate,
-                target_speed=0.0, body_sway=True, body_dip=True)
+                target_speed=0.0, body_sway=True, body_dip=True, contacts=ct)
             self.iface.send(positions)
             last_pos = positions
             time.sleep(DT)

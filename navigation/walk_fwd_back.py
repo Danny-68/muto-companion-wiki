@@ -104,6 +104,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--live", action="store_true", help="stuur ECHTE robot.move-commando's (default: dry-run)")
+    ap.add_argument("--forward-only", action="store_true", help="alleen de vooruit-etappe (geen terug)")
+    ap.add_argument("--log", default=None, help="CSV met tijd(unix), etappe, afgelegd, zijwaarts, ruimte per tick")
     ap.add_argument("--dist", type=float, default=0.25, help="meter per etappe (default 0,25; max 0,5)")
     args = ap.parse_args()
     if args.selftest:
@@ -143,10 +145,11 @@ def main():
     cf, cb = clearance(0.0), clearance(180.0)
     fmt = lambda v: "geen" if v is None else f"{v:.2f} m"
     print(f"LiDAR-ruimte voor: {fmt(cf)} | achter: {fmt(cb)} | nodig om te starten: {dist + START_MARGIN_M:.2f} m | etappe {dist:.2f} m")
-    print(f"Plan: ETAPPE 1 vooruit {dist:.2f} m (vx=+{SPEED_MPS}), stil, ETAPPE 2 achteruit {dist:.2f} m (vx=-{SPEED_MPS}), stop.")
+    legs = (("VOORUIT", +1, 0.0),) if args.forward_only else (("VOORUIT", +1, 0.0), ("ACHTERUIT", -1, 180.0))
+    print(f"Plan: ETAPPE 1 vooruit {dist:.2f} m (vx=+{SPEED_MPS})" + ("" if args.forward_only else f", stil, ETAPPE 2 achteruit {dist:.2f} m (vx=-{SPEED_MPS})") + ", stop.")
     if not leg_ok_to_start(cf, dist):
         print("AFGEBROKEN: te weinig ruimte VOOR de robot voor de vooruit-etappe."); return 3
-    if not leg_ok_to_start(cb, dist):
+    if not args.forward_only and not leg_ok_to_start(cb, dist):
         print("AFGEBROKEN: te weinig ruimte ACHTER de robot voor de achteruit-etappe."); return 3
     if not args.live:
         print("DRY-RUN: niets gestuurd. Met --live (na akkoord) loopt de robot echt.")
@@ -154,9 +157,12 @@ def main():
 
     md = Mutod()
     ok = True
+    logf = open(args.log, "w") if args.log else None
+    if logf:
+        logf.write("t_unix,etappe,afgelegd_m,zijwaarts_m,ruimte_m\n")
     start_xy = st["odom"][0]
     try:
-        for name, sign, center in (("VOORUIT", +1, 0.0), ("ACHTERUIT", -1, 180.0)):
+        for name, sign, center in legs:
             (p0, yaw0), t_leg, last_prog, t_prog = st["odom"], time.monotonic(), 0.0, time.monotonic()
             print(f"--- {name}: start odom ({p0[0]:.3f}, {p0[1]:.3f}) ---", flush=True)
             reason = None
@@ -183,6 +189,8 @@ def main():
                 r = md.call("robot.move", {"vx": sign * SPEED_MPS, "vy": 0.0, "vyaw": 0.0})
                 if "error" in r:
                     reason = f"mutod weigert: {r['error']}"; break
+                if logf:
+                    logf.write(f"{time.time():.3f},{name},{got:.4f},{side:.4f},{'' if c is None else f'{c:.3f}'}\n"); logf.flush()
                 print(f"  {tn - t_leg:5.1f}s  afgelegd {got:+.3f} m  zijwaarts {side:+.3f}  ruimte {fmt(c)}", flush=True)
                 end = tn + TICK_S
                 while time.monotonic() < end:
@@ -196,6 +204,8 @@ def main():
             for _ in range(10):
                 spin(0.05)
     finally:
+        if logf:
+            logf.close()
         try:
             md.call("robot.stop")
         except Exception as exc:
@@ -203,7 +213,7 @@ def main():
     for _ in range(10):
         spin(0.05)
     (pe, _) = st["odom"]
-    print(f"RESULTAAT: {'beide etappen gehaald' if ok else 'AFGEBROKEN (zie reden)'}; afstand eind t.o.v. begin (odom): "
+    print(f"RESULTAAT: {'alle etappen gehaald' if ok else 'AFGEBROKEN (zie reden)'}; afstand eind t.o.v. begin (odom): "
           f"{math.hypot(pe[0] - start_xy[0], pe[1] - start_xy[1]):.3f} m")
     return 0 if ok else 4
 

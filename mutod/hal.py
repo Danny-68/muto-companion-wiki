@@ -156,6 +156,31 @@ class MutoHAL:
         step = max(10, min(25, int(step)))
         self._write_frame(protocol.GAIT_ADDRESSES[direction], [step])
 
+    def read_servo_offset(self, servo_id: int) -> int:
+        """Gewrichtskalibratie-offset van een servo uit de STM32 (0x70), alleen lezen. MutoLibCore: schaal -511..511 ~ +-45 graden."""
+        servo_id = safety.validate_servo_id(servo_id)
+        with self._lock:
+            try:
+                self._ser.reset_input_buffer()
+                self._ser.write(protocol.build_read_frame(protocol.SERVO_OFFSET, servo_id))   # parameter = servo-id
+                raw = self._ser.read(protocol.response_size(3))
+            except (serial.SerialException, OSError, termios.error) as exc:
+                raise MutoHALError(f"lezen van STM32 mislukt: {exc}") from exc
+        data = protocol.parse_response(raw, protocol.SERVO_OFFSET, 3)
+        if data is None or data[0] != servo_id:
+            raise MutoHALError(f"read_servo_offset({servo_id}): geen of ongeldig antwoord van STM32 ({raw.hex() or 'leeg'})")
+        return struct.unpack('>h', bytes(data[1:3]))[0]
+
+    def read_info(self) -> dict:
+        """Firmwareversie en ruwe accuwaarde uit de STM32 (alleen lezen)."""
+        out = {}
+        for key, addr in (("firmware_version", protocol.FIRMWARE_VERSION), ("battery_raw", protocol.BATTERY)):
+            data = self._read_frame(addr, 1)
+            if data is None:
+                raise MutoHALError(f"read_info: geen of ongeldig antwoord van STM32 voor {key}")
+            out[key] = data[0]
+        return out
+
     def read_attitude(self) -> dict:
         """IMU-orientatie (0x60): roll/pitch/yaw in graden + temp. Negeert de
         ID-parameter van de STM32 (niet servo-gerelateerd), zie Fase 1 §1.2."""

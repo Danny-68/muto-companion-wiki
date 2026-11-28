@@ -1,0 +1,89 @@
+{
+ "datum": "2026-11-28 20:58:05",
+ "robot": "Yahboom Muto RS (STM32-onderstel)",
+ "bron": "mutod read_offsets/read_info (STM32 0x70, 0x07, 0x01), alleen gelezen",
+ "servo_offsets_raw": {
+  "1": 0,
+  "2": 23,
+  "3": -25,
+  "4": -1,
+  "5": 22,
+  "6": 55,
+  "7": 30,
+  "8": 42,
+  "9": 58,
+  "10": -13,
+  "11": 49,
+  "12": 84,
+  "13": -36,
+  "14": -31,
+  "15": -75,
+  "16": -23,
+  "17": 68,
+  "18": 11
+ },
+ "offset_schaal": "volgens MutoLibCore: -511..511 ~ +-45 graden (nog niet door ons geverifieerd)",
+ "poot_servos": {
+  "RF": [
+   1,
+   2,
+   3
+  ],
+  "RM": [
+   4,
+   5,
+   6
+  ],
+  "RR": [
+   7,
+   8,
+   9
+  ],
+  "LR": [
+   10,
+   11,
+   12
+  ],
+  "LM": [
+   13,
+   14,
+   15
+  ],
+  "LF": [
+   16,
+   17,
+   18
+  ]
+ },
+ "firmware_version": "0x14",
+ "battery_raw": 83,
+ "battery_volt_volgens_bibliotheek": 6.97,
+ "hoeken_op_moment_van_backup": {
+  "1": 0,
+  "2": -36,
+  "3": -20,
+  "4": 0,
+  "5": -34,
+  "6": -19,
+  "7": 0,
+  "8": -34,
+  "9": -19,
+  "10": 0,
+  "11": -37,
+  "12": -19,
+  "13": 0,
+  "14": -35,
+  "15": -18,
+  "16": 0,
+  "17": -37,
+  "18": -17
+ },
+ "kanteling": {
+  "roll_deg": -1.1,
+  "pitch_deg": -0.2,
+  "yaw_deg": 156.7,
+  "temp_c": 20
+ },
+ "herstellen": "elke offset terugschrijven met CALIBRATE 0x28 (MutoLibCore.Calibrate_position(servo_id, waarde))",
+ "NIET_in_deze_backup": "het firmware-programma zelf (flash). Dat is via dit serieelprotocol niet uit te lezen; daarvoor is de STM32-bootloader of een SWD-programmer nodig."
+}

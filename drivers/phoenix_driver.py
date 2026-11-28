@@ -54,7 +54,7 @@ from sensor_msgs.msg import Imu
 from std_msgs.msg import Bool
 
 sys.path.insert(0, '/root')
-from phoenix_gait import PhoenixGait, HardwareInterface, GAITS, NEUTRAL_POS, ease
+from phoenix_gait import PhoenixGait, HardwareInterface, GAITS, NEUTRAL_POS, ease, apply_neutral_adjust
 from mutod_client import MutodClient, MutodSerialShim
 
 # 22 nov 2026: voetcontact-compensatie (optioneel, env PHOENIX_CONTACT=1). De schakelaars worden op de HOST gelezen door
@@ -63,7 +63,18 @@ try:
     from contact_compensator import ContactCompensator
 except ImportError:
     ContactCompensator = None
-CONTACT_LEGS = {3: 'LR', 4: 'LM', 5: 'LF'}     # poot-index in PhoenixGait (0=RF,1=RM,2=RR,3=LR,4=LM,5=LF) -> naam in contactd
+CONTACT_LEGS = {0: 'RF', 1: 'RM', 2: 'RR', 3: 'LR', 4: 'LM', 5: 'LF'}   # poot-index in PhoenixGait -> naam in contactd
+# Hoogte (mm) boven de belaste stand waarop elke schakelaar al sluit: MEDIAAN van 5 metingen op 28 nov 2026
+# (foot_contact_legs.py). De compensator trekt dit van de gemeten landingshoogte af.
+# LET OP RM: sloot 0 van de 5 keer binnen sta-hoek + 1 stap (eerder 1x op 0,7 mm): sluit pas onder (veel) belasting, dus
+# onbetrouwbaar tot de schakelaar bijgesteld is; offset 0.
+SWITCH_OFFSET_MM = {'LF': 0.7, 'LM': 4.1, 'LR': 3.3, 'RF': 0.7, 'RM': 5.0, 'RR': 12.6}
+# 28 nov 2026: correctie van de neutrale voetpositie per poot-index (radiaal_mm, z_mm), zie phoenix_gait.apply_neutral_adjust.
+# RM 4 mm lager omdat zijn schakelaar anders niet sluit (na verlagen sluit hij ~5 mm boven de nieuwe stand: offset 5.0).
+# LM (index 4) 17 mm radiaal naar buiten: kijktest 28 nov (user: "staat perfect" op commando-helling 17+4 = 21 graden t.o.v. de
+# firmware-sta-stand; in de gait hoort daar +17 mm bij, berekend met MutoLib-IK).
+# Uitzetten (bv. voor een vergelijking) met PHOENIX_NO_CALIB=1; dan hoort bij RM ook offset 0.
+NEUTRAL_ADJUST_MM = {1: (0.0, -4.0), 4: (17.0, 0.0)}
 CONTACT_STALE_S = 0.25
 
 SERIAL_PORT = '/dev/myserial'  # nog gebruikt in commentaar/logs; de daadwerkelijke
@@ -193,6 +204,12 @@ class PhoenixDriver(Node):
         self._lock = threading.Lock()
 
         self.mutod = MutodClient(MUTOD_HOST, MUTOD_PORT)
+        if os.environ.get('PHOENIX_NO_CALIB') != '1':
+            apply_neutral_adjust(NEUTRAL_ADJUST_MM)
+            self.get_logger().info(f'poot-correctie actief (index: radiaal, z mm): {NEUTRAL_ADJUST_MM}')
+        else:
+            SWITCH_OFFSET_MM['RM'] = 0.0
+            self.get_logger().info('poot-correctie UIT (PHOENIX_NO_CALIB=1)')
         shim = MutodSerialShim(self.mutod)
         self.iface = HardwareInterface(exec_time_ms=18, ser=shim)
         self.engine = PhoenixGait()
@@ -203,15 +220,16 @@ class PhoenixDriver(Node):
             if ContactCompensator is None:
                 self.get_logger().error('PHOENIX_CONTACT=1 maar contact_compensator.py ontbreekt: open-loop')
             else:
-                self.engine.comp = ContactCompensator(CONTACT_LEGS.keys())
+                self.engine.comp = ContactCompensator(CONTACT_LEGS.keys(),
+                                                      {i: SWITCH_OFFSET_MM[n] for i, n in CONTACT_LEGS.items()})
                 self.contacts = ContactClient()
                 self.contacts.start()
-                self.get_logger().info('contact-compensatie AAN (LF, LM, LR via contactd; zonder verse standen: open-loop)')
+                self.get_logger().info('contact-compensatie AAN (alle zes poten via contactd; zonder verse standen: open-loop)')
         _ld = os.environ.get('PHOENIX_LOG_DIR')
         if _ld:
             os.makedirs(_ld, exist_ok=True)
             self._clog = open(os.path.join(_ld, 'compensatie.csv'), 'w')
-            self._clog.write('t_unix,LR_geland,LR_hold_mm,LR_contact,LM_geland,LM_hold_mm,LM_contact,LF_geland,LF_hold_mm,LF_contact\n')
+            self._clog.write('t_unix,' + ','.join(f'{n}_geland,{n}_hold_mm,{n}_contact' for n in CONTACT_LEGS.values()) + '\n')
             self._alog = open(os.path.join(_ld, 'kanteling.csv'), 'w')
             self._alog.write('t_unix,roll_deg,pitch_deg,yaw_deg\n')
         # 22 nov 2026: voethoogte van de zwaaibeweging instelbaar via PHOENIX_LIFT_MM (begrensd 20..70 mm; zonder variabele blijft
@@ -311,7 +329,7 @@ class PhoenixDriver(Node):
         if self._clog is None or self.engine.comp is None:
             return
         row = [f'{time.time():.3f}']
-        for leg in (3, 4, 5):
+        for leg in CONTACT_LEGS:          # zelfde volgorde als de kolomkoppen
             st = self.engine.comp.state[leg]
             row += [int(st['planted']), f"{st['hold']:.1f}", '' if ct is None or leg not in ct else int(ct[leg])]
         self._clog.write(','.join(map(str, row)) + '\n')

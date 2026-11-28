@@ -27,12 +27,16 @@ from collections import Counter
 import foot_contact_test as fct
 import foot_contact_series as fcs
 
-LEGS = {"LF": (16, 17, 18), "LM": (13, 14, 15), "LR": (10, 11, 12)}
-KNOWN_PINS = {"LF": 13, "LM": 26, "LR": 19}   # bevestigd met handdruk-test 22 nov 2026 (+ LF via optillen)
+LEGS = {"LF": (16, 17, 18), "LM": (13, 14, 15), "LR": (10, 11, 12),
+        "RF": (1, 2, 3), "RM": (4, 5, 6), "RR": (7, 8, 9)}      # zelfde nummering als mutod/protocol.LEG_SERVO_IDS
+KNOWN_PINS = {"LF": 13, "LM": 26, "LR": 19,   # links: 22 nov 2026 (optillen/handdruk/gait)
+              "RF": 16, "RM": 21, "RR": 20}   # rechts: 28 nov 2026 gemeten met optillen EN zakken (fysieke pinnen 36/40/38)
 # 22 nov 2026: user gaf op: GND op pin 39, schakelaars op GPIO26, 19, 13 (poot-toewijzing
 # onbekend: wordt per poot gevonden). Oude pinnen blijven alleen via --pins beschikbaar.
-DEFAULT_PINS = [13, 26, 19]
-CANDIDATES = [16, 17, 27, 22, 23, 24, 25, 26, 19, 13]
+DEFAULT_PINS = [13, 26, 19, 16, 21, 20]
+# 28 nov 2026: user gaf op: de drie rechter schakelaars op de FYSIEKE pinnen 36, 38 en 40 = GPIO16, 20 en 21
+# (poot-toewijzing onbekend: wordt per poot gevonden).
+CANDIDATES = [16, 17, 27, 22, 23, 24, 25, 26, 19, 13, 20, 21]
 CSV_PATH = "/home/pi/foot_contact_legs.csv"
 
 

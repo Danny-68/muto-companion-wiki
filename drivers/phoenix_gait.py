@@ -36,6 +36,32 @@ NEUTRAL_POS = [(p1_x,p1_y,p1_z),(p2_x,p2_y,p2_z),(p3_x,p3_y,p3_z),
 print("[INFO] Neutrale posities geladen uit MutoLib")
 
 
+NEUTRAL_ORIG = list(NEUTRAL_POS)     # onaangepast, zodat apply_neutral_adjust herhaalbaar is
+
+
+def radial_unit(i):
+    """Richting 'naar buiten' voor poot i in het vlak: middenpoten (1, 4) puur zijwaarts, hoekpoten diagonaal (45 graden)."""
+    x, y, _ = NEUTRAL_ORIG[i]
+    if i in (1, 4):
+        return (1.0 if x > 0 else -1.0), 0.0
+    k = math.sqrt(0.5)
+    return (k if x > 0 else -k), (k if y > 0 else -k)
+
+
+def apply_neutral_adjust(adjust):
+    """Verschuift de neutrale voetpositie per poot: adjust = {poot-index: (radiaal_mm, z_mm)}. radiaal > 0 = voet verder naar
+    buiten (scheenbeen helt meer; ~5 graden per 14 mm, de buitenrand van de voet gaat omhoog), z < 0 = voet lager (verder naar de
+    grond). Poten niet genoemd krijgen hun originele positie. Past NEUTRAL_POS ter plekke aan (de gait en de driver delen die
+    lijst). Begrensd op +-25 mm radiaal en +-10 mm hoogte."""
+    for i in range(6):
+        dr, dz = adjust.get(i, (0.0, 0.0))
+        if not (-25.0 <= dr <= 25.0 and -10.0 <= dz <= 10.0):
+            raise ValueError(f"aanpassing voor poot {i} buiten bereik: radiaal {dr}, z {dz}")
+        x, y, z = NEUTRAL_ORIG[i]
+        ux, uy = radial_unit(i)
+        NEUTRAL_POS[i] = (x + ux * dr, y + uy * dr, z + dz)
+
+
 def ease(t: float) -> float:
     """Sinusoidale easing: langzame start/stop, snel in het midden."""
     t = max(0.0, min(1.0, t))

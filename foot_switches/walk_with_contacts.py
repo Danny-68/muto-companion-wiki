@@ -24,7 +24,7 @@ import time
 import contact_analysis as ca
 
 PIN_LEG = {pin: leg for leg, pin in ca.LEG_PINS.items()}
-PINS = [ca.LEG_PINS["LF"], ca.LEG_PINS["LM"], ca.LEG_PINS["LR"]]
+PINS = list(ca.LEG_PINS.values())            # alle zes (contact_analysis.LEG_PINS)
 OUT_ROOT = "/home/pi/walk_runs"
 SAMPLE_S = 0.004
 CONTAINER_CMD = "source /opt/ros/humble/setup.bash && cd /root && python3 walk_fwd_back.py {args} 2>&1"
@@ -158,7 +158,7 @@ def start_phoenix_driver(lift_mm, compensate=False):
             if compensate and "contact-compensatie AAN" not in log:
                 print("FOUT: contact-compensatie is niet aangezet in de driver; log:\n" + log[-500:]); return False
             if compensate:
-                print("contact-compensatie AAN in de driver (LF, LM, LR)")
+                print("contact-compensatie AAN in de driver (alle zes poten)")
             return True
     print("FOUT: phoenix_driver startte niet; log:\n" + log[-600:])
     return False
@@ -184,7 +184,8 @@ def selftest():
         nonlocal fails
         print(f"[{'OK  ' if cond else 'FAIL'}] {name}")
         fails += 0 if cond else 1
-    script = [{13: 1, 26: 1, 19: 1}, {13: 1, 26: 1, 19: 1}, {13: 0, 26: 1, 19: 1}, {13: 0, 26: 0, 19: 1}, {13: 1, 26: 0, 19: 1}]
+    st = lambda **kw: {**{p: 1 for p in PINS}, **{ca.LEG_PINS[k]: v for k, v in kw.items()}}
+    script = [st(), st(), st(LF=0), st(LF=0, RR=0), st(RR=0)]
     it = iter(script)
     stop_after = len(script)
     calls = {"n": 0}
@@ -199,9 +200,10 @@ def selftest():
     lg = PinLogger(reader, PINS, period=0, clock=lambda: float(next(ticks)), sleep=lambda s: None)
     lg.run()
     ev = lg.events
-    check("1 eerste rijen = beginstand van alle 3 pinnen", [e[1:] for e in ev[:3]] == [(13, 1), (26, 1), (19, 1)])
-    check("2 alleen wissels daarna: 13 gaat dicht, 26 gaat dicht, 13 weer los", [e[1:] for e in ev[3:]] == [(13, 0), (26, 0), (13, 1)])
-    check("3 geen wissels voor pin 19", all(e[1] != 19 for e in ev[3:]))
+    lf, rr, n = ca.LEG_PINS["LF"], ca.LEG_PINS["RR"], len(PINS)
+    check("1 eerste rijen = beginstand van alle zes pinnen", n == 6 and [e[1:] for e in ev[:n]] == [(p, 1) for p in PINS])
+    check("2 alleen wissels daarna: LF dicht, RR dicht, LF weer los", [e[1:] for e in ev[n:]] == [(lf, 0), (rr, 0), (lf, 1)])
+    check("3 geen wissels voor de andere vier pinnen", all(e[1] in (lf, rr) for e in ev[n:]))
 
     def broken(pins):
         raise OSError("gpio weg")
@@ -238,7 +240,7 @@ def main(argv):
                     help="firmware = STM32-gait (robot.move); phoenix = Python-gait met instelbare --lift")
     ap.add_argument("--lift", type=float, default=40.0, help="voethoogte in mm voor --gait phoenix (20..70, standaard 40)")
     ap.add_argument("--compensate", action="store_true",
-                    help="alleen met --gait phoenix: poten LF/LM/LR stoppen met zakken zodra hun schakelaar sluit (contactd + driver)")
+                    help="alleen met --gait phoenix: alle zes poten stoppen met zakken zodra hun schakelaar sluit (contactd + driver)")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
@@ -344,9 +346,9 @@ def main(argv):
         print(f"{leg}: mediane periode {an['median_period']:.2f} s; " + ("; ".join(parts) if parts else "geen afwijkingen"))
     if not any_an:
         print("Geen enkele poot week af van zijn ritme.")
-    if iv["LF"] and iv["LR"]:
-        print(f"LF en LR tegelijk dicht: {ca.overlap_pct(iv['LF'], iv['LR'], t0, t1):.0f}% van de tijd; "
-              f"LF en LM: {ca.overlap_pct(iv['LF'], iv['LM'], t0, t1):.0f}%")
+    same, other = ca.tripod_overlap(iv, t0, t1)
+    if same is not None and other is not None:
+        print(f"Tripod-patroon: gemiddeld {same:.0f}% tegelijk dicht binnen een groep (LF+LR+RM / RF+RR+LM), {other:.0f}% tussen de groepen.")
     lift = ca.lift_from_telemetry(tele.samples, t_cmd, t0, t1)
     print(f"\n=== voethoogte uit servohoeken ({args.gait}{'' if args.gait == 'firmware' else f', ingesteld {args.lift:g} mm'}) ===")
     print("(mutod leest de servo's tijdens het lopen ~2x per seconde: de piek is een ondergrens)")

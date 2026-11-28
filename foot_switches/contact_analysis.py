@@ -13,7 +13,8 @@ import statistics
 import sys
 
 DEBOUNCE_S = 0.03
-LEG_PINS = {"LF": 13, "LM": 26, "LR": 19}      # 22 nov 2026: LF/LM gemeten met optillen; LR=19 op eliminatie + handdruk
+LEG_PINS = {"LF": 13, "LM": 26, "LR": 19, "RF": 16, "RM": 21, "RR": 20}   # alle zes live bevestigd op 28 nov 2026
+TRIPODS = (("LF", "LR", "RM"), ("RF", "RR", "LM"))                                 # groepen die in de tripod-gait samen staan
 
 
 def read_events(path):
@@ -85,6 +86,19 @@ def anomalies(intervals, early_s=0.25, bounce_gap_s=0.15):
     return out
 
 
+def tripod_overlap(intervals_by_leg, t0, t1):
+    """-> (gemiddelde % overlap tussen poten BINNEN dezelfde tripod-groep, gemiddelde % TUSSEN de groepen). Bij een nette
+    tripod-gait is binnen veel groter dan tussen. Poten zonder data tellen niet mee."""
+    have = [l for l, iv in intervals_by_leg.items() if iv]
+    group = {l: i for i, g in enumerate(TRIPODS) for l in g}
+    same, other = [], []
+    for i, a in enumerate(have):
+        for b in have[i + 1:]:
+            (same if group[a] == group[b] else other).append(overlap_pct(intervals_by_leg[a], intervals_by_leg[b], t0, t1))
+    mean = lambda v: statistics.fmean(v) if v else None
+    return mean(same), mean(other)
+
+
 def overlap_pct(a, b, t_start, t_end):
     """Hoeveel procent van het venster beide poten tegelijk contact hebben (gelijk lopen in de gait = hoog)."""
     tot = 0.0
@@ -98,7 +112,7 @@ def overlap_pct(a, b, t_start, t_end):
 # -- voethoogte uit servo-telemetrie ---------------------------------------------------------------------------------
 L2, L3 = 72.60, 134.5                       # femur- en tibia-lengte (phoenix_gait.py)
 LEG_SERVOS = {"LF": (16, 17, 18), "LM": (13, 14, 15), "LR": (10, 11, 12),
-              "servo1-3": (1, 2, 3), "servo4-6": (4, 5, 6), "servo7-9": (7, 8, 9)}   # rechts: poot-namen niet aangenomen
+              "RF": (1, 2, 3), "RM": (4, 5, 6), "RR": (7, 8, 9)}                    # mutod/protocol.LEG_SERVO_IDS
 
 
 def foot_z(femur_deg, tibia_deg):
@@ -140,7 +154,9 @@ def comp_summary(rows, t0, t1):
     """rows = compensatie.csv van de driver (50 Hz). -> per poot: aantal landingen (planted 0->1), grootste vastgehouden hoogte,
     en het aandeel metingen zonder verse contactgegevens (dan liep die poot open-loop)."""
     out = {}
-    for leg in ("LF", "LM", "LR"):
+    for leg in LEG_PINS:
+        if rows and f"{leg}_geland" not in rows[0]:
+            continue      # oudere log met minder poten
         prev, n, hmax, nocontact, tot = 0, 0, 0.0, 0, 0
         for r in rows:
             t = float(r["t_unix"])
@@ -187,7 +203,8 @@ def draw_png(path, leg_intervals, t_start, t_end, progress=None, title="", attit
     x = lambda t: L + (t - t_start) / span * (W - L - R)
     d.text((L, 15), title or "Voetcontact tijdens de loop (gevuld = schakelaar dicht = voet belast)", fill="black", font=fb)
     y = T
-    colors = {"LF": (31, 119, 180), "LM": (255, 127, 14), "LR": (44, 160, 44)}
+    colors = {"LF": (31, 119, 180), "LM": (255, 127, 14), "LR": (44, 160, 44),
+              "RF": (148, 103, 189), "RM": (214, 39, 40), "RR": (140, 86, 75)}
     for leg, iv in leg_intervals.items():
         d.rectangle([L, y, W - R, y + 60], outline=(200, 200, 200))
         for a, b in iv:
@@ -297,6 +314,7 @@ def selftest():
     rws = ([crow(1.0 + 0.02 * k, 0, 0, 0) for k in range(10)] + [crow(1.2 + 0.02 * k, 1, 24.0, 1) for k in range(30)]
            + [crow(1.8 + 0.02 * k, 0, 0, 0) for k in range(10)])
     cs = comp_summary(rws, 0.0, 5.0)
+    check("19b oude log met drie poten: geen fout, alleen die drie", sorted(cs) == ["LF", "LM", "LR"])
     check("19 compensatie-samenvatting: LF 1 landing, hold 24 mm; LM/LR 100 % zonder contactgegevens",
           cs["LF"]["landings"] == 1 and cs["LF"]["hold_max_mm"] == 24.0 and cs["LM"]["stale_pct"] == 100.0 and cs["LF"]["stale_pct"] == 0.0)
     arow = lambda t, r, pp: {"t_unix": str(t), "roll_deg": str(r), "pitch_deg": str(pp), "yaw_deg": "0"}
@@ -307,6 +325,13 @@ def selftest():
     from PIL import Image as _I
     _png = draw_png(os.path.join(tempfile.mkdtemp(), "a.png"), {"LF": []}, 0.0, 5.0, attitude=[(0.0, 0.0, 0.0), (1.0, 2.0, -1.0), (2.0, 3.5, 4.0)])
     check("22 grafiek met kantelbaan wordt geschreven", _I.open(_png).size[0] == 1400)
+    a_ = [(1.0 + 1.6 * k, 1.8 + 1.6 * k) for k in range(5)]
+    b_ = [(1.8 + 1.6 * k, 2.6 + 1.6 * k) for k in range(5)]
+    tri = {"LF": a_, "LR": a_, "RM": a_, "RF": b_, "RR": b_, "LM": b_}
+    same, other = tripod_overlap(tri, 1.0, 9.0)
+    check("23 ideale tripod: overlap binnen de groep hoog (~50 %), tussen de groepen 0", same > 45 and other < 1e-6)
+    six = draw_png(os.path.join(tempfile.mkdtemp(), "6.png"), tri, 0.0, 10.0)
+    check("24 grafiek met zes banen", _I.open(six).size[1] >= 150 + 90 * 6)
     print(f"\n{'ALLES OK' if fails == 0 else f'{fails} FOUT(EN)'}")
     return 1 if fails else 0
 

@@ -26,7 +26,7 @@ DEBOUNCE_TICKS = 2
 PRELOAD_MM = 3.0
 HOLD_MIN_MM = -3.0
 HOLD_MAX_MM = 40.0
-Z_OFF_MAX_MM = 66.0     # totale voethoogte boven de normale grond mag nooit hoger dan dit (tenzij de normale baan zelf hoger is): houdt de femur ruim binnen +-90
+Z_OFF_MAX_MM = 64.0     # totale voethoogte boven de normale grond mag nooit hoger dan dit (tenzij de normale baan zelf hoger is): houdt de femur ruim binnen +-90
 MAX_STEP_MM = 2.0       # per tick (20 ms): de poot gaat zacht naar de vastgehouden hoogte, geen sprong
 
 
@@ -35,8 +35,12 @@ def clamp(v, lo, hi):
 
 
 class ContactCompensator:
-    def __init__(self, legs):
+    def __init__(self, legs, offsets_mm=None):
+        """offsets_mm = {poot: mm}: hoogte boven de belaste stand waarop DIE schakelaar al sluit (verschilt per poot, gemeten
+        28 nov 2026: 0..11,7 mm). Die wordt van de gemeten hoogte afgetrokken, anders blijft een vroeg sluitende poot op vlakke
+        grond te hoog staan en draagt hij geen gewicht."""
         self.legs = set(legs)
+        self.offsets = dict(offsets_mm or {})
         self.state = {l: {"was_swing": False, "base": 0.0, "hold": 0.0, "cur": 0.0, "planted": False, "cnt": 0, "early": False,
                           "z_first": 0.0} for l in self.legs}
         self.events = []            # (leg, swing_t, z_off_mm) bij elke landing
@@ -62,7 +66,8 @@ class ContactCompensator:
         z_off = min(z_off, max(z - nz, Z_OFF_MAX_MM))
         if contact is True and EARLY_FROM <= swing_t < EARLY_T:
             st["early"] = True
-        if contact is True and swing_t >= ARM_T and not st["early"] and z_off <= HOLD_MAX_MM + PRELOAD_MM:
+        off = self.offsets.get(leg, 0.0)
+        if contact is True and swing_t >= ARM_T and not st["early"] and z_off <= HOLD_MAX_MM + PRELOAD_MM + off:
             st["cnt"] += 1
             if st["cnt"] == 1:
                 st["z_first"] = z_off            # hoogte bij de EERSTE contactmeting = het oppervlak (de debounce laat de voet nog doorzakken)
@@ -70,7 +75,7 @@ class ContactCompensator:
             st["cnt"] = 0
         if st["cnt"] >= DEBOUNCE_TICKS:
             st["planted"] = True
-            st["hold"] = clamp(st["z_first"] - PRELOAD_MM, HOLD_MIN_MM, HOLD_MAX_MM)
+            st["hold"] = clamp(st["z_first"] - off - PRELOAD_MM, HOLD_MIN_MM, HOLD_MAX_MM)
             st["cur"] = z_off
             self.events.append((leg, swing_t, st["z_first"]))
             st["cur"] += clamp(st["hold"] - st["cur"], -MAX_STEP_MM, MAX_STEP_MM)
@@ -149,6 +154,18 @@ def _selftest():
     z1 = run_cycle(c, contact_fn=None, leg=1)
     check("10 twee poten hebben elk hun eigen toestand: leg 0 landt op 30 mm, leg 1 (geen contact) blijft op de normale baan",
           z0[-1] > 20.0 and abs(z1[-1]) < 1e-6 and [e[0] for e in c.events] == [0])
+    # sluit-hoogte per poot: de schakelaar van deze poot sluit al 11,7 mm boven de belaste stand
+    def early_switch(surface, off):
+        return lambda t: (math.sin(math.pi * t) * LIFT) <= surface + off and t >= 0.5
+    c = ContactCompensator([0], {0: 11.7})
+    zs = run_cycle(c, contact_fn=early_switch(30.0, 11.7))
+    check("11 vroeg sluitende schakelaar (11,7 mm) op boek 30 mm: vastgehouden hoogte blijft rond 27 mm, niet 39", 20.0 <= zs[-1] <= 31.0)
+    c_no = ContactCompensator([0])
+    zs_no = run_cycle(c_no, contact_fn=early_switch(30.0, 11.7))
+    check("12 ... zonder correctie zou dezelfde poot duidelijk hoger blijven staan", zs_no[-1] > zs[-1] + 6.0)
+    c = ContactCompensator([0], {0: 11.7})
+    zs = run_cycle(c, contact_fn=early_switch(0.0, 11.7))
+    check("13 vlakke grond met vroege schakelaar: poot eindigt op ~0 mm (draagt gewoon gewicht)", -3.0 - 1e-9 <= zs[-1] <= 2.0)
     print(f"\n{'ALLES OK' if fails == 0 else f'{fails} FOUT(EN)'}")
     return 1 if fails else 0
 

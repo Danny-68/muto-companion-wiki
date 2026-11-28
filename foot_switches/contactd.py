@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """contactd.py -- leest de voetcontact-schakelaars op de HOST en geeft de stabiele standen door aan de gait in de container.
 
-De container heeft geen GPIO-bibliotheek (gpiod/lgpio), dus de pinnen worden hier gelezen: LF=GPIO13, LM=GPIO26, LR=GPIO19
+De container heeft geen GPIO-bibliotheek (gpiod/lgpio), dus de pinnen worden hier gelezen: LF=13, LM=26, LR=19, RF=16, RM=21, RR=20
 (active-low met pull-up: pin 0 = ingedrukt = contact). Een stand telt pas als hij STABLE_N metingen achter elkaar gelijk is
 (4 ms x 2). TCP op 127.0.0.1:8421, regelprotocol:
 
-    get   ->  {"t": 1795..., "age_ms": 3, "LF": 0|1, "LM": 0|1, "LR": 0|1}      (1 = contact; age_ms = ouderdom van de laatste meting)
+    get   ->  {"t": 1795..., "age_ms": 3, "LF": 0|1, ... "RR": 0|1}      (1 = contact; age_ms = ouderdom van de laatste meting)
 
 Optioneel `--log events.csv`: elke ruwe wissel als t_unix,pin,waarde (de eerste rijen zijn de beginstand). Stopt netjes op SIGTERM.
 Alleen dit proces mag de pinnen claimen: foot_contact_*.py en walk_with_contacts.py (zonder --compensate) kunnen er niet naast draaien.
@@ -21,7 +21,8 @@ import sys
 import threading
 import time
 
-LEG_PINS = {"LF": 13, "LM": 26, "LR": 19}
+# 28 nov 2026: alle zes live bevestigd (foot_contact_legs.py). Fysieke pinnen: LF 33, LM 37, LR 35, RF 36, RM 40, RR 38; GND 39.
+LEG_PINS = {"LF": 13, "LM": 26, "LR": 19, "RF": 16, "RM": 21, "RR": 20}
 PORT = 8421
 SAMPLE_S = 0.004
 STABLE_N = 2
@@ -179,6 +180,27 @@ def _selftest():
     resp2 = json.loads(s2.makefile("rb").readline())
     check("6 leesfout: server geeft 'error' i.p.v. verzonnen standen", "error" in resp2 and "LF" not in resp2)
     srv2.shutdown()
+    allp = list(LEG_PINS.values())
+    state = {p: 1 for p in allp}
+    state[LEG_PINS["RR"]] = 0
+    state[LEG_PINS["LF"]] = 0
+    r3 = Reader(lambda pins: {p: state[p] for p in pins}, allp, period=0.002)
+    r3.start()
+    time.sleep(0.05)
+    srv3 = make_server(r3, port=0)
+    threading.Thread(target=srv3.serve_forever, daemon=True).start()
+    s3 = socket.create_connection(("127.0.0.1", srv3.server_address[1]), timeout=2)
+    s3.sendall(b"get\n")
+    resp3 = json.loads(s3.makefile("rb").readline())
+    check("7 alle zes poten in het antwoord, alleen RR en LF in contact",
+          {k: resp3.get(k) for k in LEG_PINS} == {"LF": 1, "LM": 0, "LR": 0, "RF": 0, "RM": 0, "RR": 1})
+    r3.stop()
+    srv3.shutdown()
+    sys.path.insert(0, "/home/pi")
+    import contact_analysis
+    import foot_contact_legs
+    check("8 een pin-toewijzing: contactd == contact_analysis == foot_contact_legs.KNOWN_PINS (6 unieke pinnen)",
+          LEG_PINS == contact_analysis.LEG_PINS == foot_contact_legs.KNOWN_PINS and len(set(LEG_PINS.values())) == 6)
     print(f"\n{'ALLES OK' if fails == 0 else f'{fails} FOUT(EN)'}")
     return 1 if fails else 0
 
@@ -200,7 +222,7 @@ def main(argv):
     reader.start()
     srv = make_server(reader, port=args.port)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
-    print(f"contactd luistert op 127.0.0.1:{args.port} (LF=13, LM=26, LR=19)", flush=True)
+    print(f"contactd luistert op 127.0.0.1:{args.port} (" + ", ".join(f"{k}={v}" for k, v in LEG_PINS.items()) + ")", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

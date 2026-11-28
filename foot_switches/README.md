@@ -1,10 +1,15 @@
-# Voetcontact-schakelaars (linker poten)
+# Voetcontact-schakelaars (alle zes poten)
 
-Microswitches op de linker drie poten: **LF = GPIO13, LM = GPIO26, LR = GPIO19** (header-chip `gpiochip15`, interne pull-up,
-active-low: 0 = ingedrukt = voet belast). GND op pin 39. De rechter drie poten zijn nog niet gemonteerd.
+Microswitch per poot (header-chip `gpiochip15`, interne pull-up, active-low: 0 = ingedrukt = contact), gemeenschappelijke GND op
+pin 39. Toewijzing live gemeten (22 en 28 nov 2026):
 
-Toewijzing (22 nov 2026, zonder aanname gemeten): LF en LM kwamen los (0->1) bij het optillen van hun poot; LR sluit op
-sta-hoogte niet betrouwbaar maar reageert tijdens het lopen netjes in de gait (bevestigd).
+| Poot | LF | LM | LR | RF | RM | RR |
+|---|---|---|---|---|---|---|
+| GPIO (BCM) | 13 | 26 | 19 | 16 | 21 | 20 |
+| Fysieke pin | 33 | 37 | 35 | 36 | 40 | 38 |
+| Sluit-hoogte, mediaan van 5 (mm boven sta-stand) | 0,7 | 4,1 | 3,3 | 0,7 | niet gesloten | 12,6 |
+
+Servo-nummering (zoals `mutod/protocol.py`): RF 1-3, RM 4-6, RR 7-9, LR 10-12, LM 13-15, LF 16-18.
 
 | Bestand | Wat |
 |---|---|
@@ -38,3 +43,21 @@ Belangrijke bevindingen:
 - **Eerste run met compensatie** (`runs/20261122_195925_phoenix60comp`): de keten werkte, maar de compensatie greep nauwelijks in (landingen van 0-4 mm). Of ze helpt is nog onbewezen; de rechterpoten hebben nog geen schakelaar.
 
 `runs/` bevat de gemeten runs (grafiek, schakelaar-events, looplog, kanteling).
+
+## Stand 28 nov 2026: zes poten, sluit-hoogtes, voethelling
+
+| Bestand | Wat |
+|---|---|
+| `leg_tilt_check.py` | kijktest: houd een poot even in een stand met meer/minder scheenbeen-helling bij gelijke voethoogte |
+| `leg_stance_adjust.py` | sta-hoogte per poot aanpassen -- **let op: blijft niet staan**, zie hieronder |
+
+- `contactd.py`, de compensator, de driver en het loopscript werken nu met **zes** poten; de compensator trekt per poot de
+  sluit-hoogte van de landingshoogte af (`SWITCH_OFFSET_MM` in `drivers/phoenix_driver.py`).
+- De gait heeft per poot een correctie van de neutrale voetpositie (`apply_neutral_adjust`, radiaal/hoogte; ~14 mm radiaal =
+  scheenbeen ~5 graden). Actief: RM 4 mm lager, LM 17 mm radiaal (kijktest: voet staat vlak). Uit met `PHOENIX_NO_CALIB=1`.
+- **Een aangepaste stilstaande houding blijft niet staan:** 0,6 s zonder commando zet de mutod-deadman `stay_put()` en de STM32
+  zet zijn eigen standaardstand terug. Blijvend vlak zetten kan via de gewrichtskalibratie in de STM32 (lezen 0x70, schrijven
+  0x28). Alleen lezen is gebouwd (`mutod` ops `read_offsets` en `read_info`); er is nog niets geschreven. Back-up:
+  `docs/calibration/` (herstellen: elke offset terugschrijven; het firmwareprogramma zelf zit niet in de back-up).
+- Nog open: loop-vergelijking met en zonder compensatie met zes poten; `mutod` verbindt niet zelf opnieuw na een USB-herverbinding.
+- `runs/20261128_kalibratie/foot_contact_legs.csv`: ruwe metingen van de sluit-hoogtes.

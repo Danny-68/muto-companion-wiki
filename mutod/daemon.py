@@ -277,6 +277,19 @@ class Daemon:
                 with self.cmd_lock:
                     self.hal.write_raw_frames(frames)
                 return {"ok": True, "count": len(frames)}
+            elif op == "read_offsets":          # alleen lezen: kalibratie-offsets van alle servo's (geen beweging, geen intent)
+                offsets, errors = {}, {}
+                for sid in range(1, protocol.NUM_SERVOS + 1):
+                    try:
+                        with self.cmd_lock:
+                            offsets[str(sid)] = self.hal.read_servo_offset(sid)
+                    except MutoHALError as exc:
+                        errors[str(sid)] = str(exc)
+                return {"ok": not errors, "offsets": offsets, "errors": errors}
+            elif op == "read_info":             # alleen lezen: firmwareversie + accu
+                with self.cmd_lock:
+                    info = self.hal.read_info()
+                return {"ok": True, **info}
             elif op == "read_attitude":
                 with self.cmd_lock:
                     attitude = self.hal.read_attitude()

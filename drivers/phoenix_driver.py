@@ -230,7 +230,8 @@ class PhoenixDriver(Node):
         if _ld:
             os.makedirs(_ld, exist_ok=True)
             self._clog = open(os.path.join(_ld, 'compensatie.csv'), 'w')
-            self._clog.write('t_unix,' + ','.join(f'{n}_geland,{n}_hold_mm,{n}_contact' for n in CONTACT_LEGS.values()) + '\n')
+            self._clog.write('t_unix,' + ','.join(f'{n}_geland,{n}_hold_mm,{n}_contact' for n in CONTACT_LEGS.values()) + ','
+                             + ','.join(f'{n}_zwaai,{n}_vroeg,{n}_cmd_mm' for n in CONTACT_LEGS.values()) + '\n')
             self._alog = open(os.path.join(_ld, 'kanteling.csv'), 'w')
             self._alog.write('t_unix,roll_deg,pitch_deg,yaw_deg\n')
         # 22 nov 2026: voethoogte van de zwaaibeweging instelbaar via PHOENIX_LIFT_MM (begrensd 20..70 mm; zonder variabele blijft
@@ -333,6 +334,9 @@ class PhoenixDriver(Node):
         for leg in CONTACT_LEGS:          # zelfde volgorde als de kolomkoppen
             st = self.engine.comp.state[leg]
             row += [int(st['planted']), f"{st['hold']:.1f}", '' if ct is None or leg not in ct else int(ct[leg])]
+        for leg in CONTACT_LEGS:          # 29 nov 2026: zwaaifase, afgekeurd-vlag en opgedragen hoogte, voor analyse achteraf
+            st = self.engine.comp.state[leg]
+            row += ['' if st['swing_t'] is None else f"{st['swing_t']:.3f}", int(st['early']), f"{st['cur']:.1f}"]
         self._clog.write(','.join(map(str, row)) + '\n')
         self._clog.flush()
 

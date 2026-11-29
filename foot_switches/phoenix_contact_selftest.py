@@ -19,7 +19,7 @@ HZ, CYCLE = 50, 1.6
 LEFT = (3, 4, 5)
 ALL = (0, 1, 2, 3, 4, 5)
 OFFS = {0: 0.7, 1: 0.0, 2: 12.6, 3: 3.3, 4: 2.5, 5: 0.7}      # gemeten sluit-hoogtes per poot-index
-def run(book_mm=None, book_cycle=1, comp=True, lift=60.0, contacts_on=True, cycles=4, sensors=ALL, book_legs=LEFT):
+def run(book_mm=None, book_cycle=1, comp=True, lift=60.0, contacts_on=True, cycles=4, sensors=ALL, book_legs=LEFT, lag=5):
     gait = GAITS["tripod"]; gait.lift_height = lift
     eng = PhoenixGait()
     if comp: eng.comp = ContactCompensator(sensors, {l: OFFS[l] for l in sensors})
@@ -32,7 +32,8 @@ def run(book_mm=None, book_cycle=1, comp=True, lift=60.0, contacts_on=True, cycl
         if contacts_on:
             ct = {}
             for leg in sensors:
-                zoff = None if prev is None else prev[leg][2] - NEUTRAL_POS[leg][2]
+                # de ECHTE voet loopt 'lag' ticks achter op de opdracht (gemeten 29 nov 2026: ~0,10 s = 5 ticks)
+                zoff = None if len(out) < lag else out[-lag][leg][2] - NEUTRAL_POS[leg][2]
                 lp = (phase + GAITS['tripod'].leg_offsets[leg]) % 1.0          # fase van DEZE poot (zwaai = eerste helft)
                 lcyc = cyc if (phase + GAITS['tripod'].leg_offsets[leg]) < 1.0 else cyc + 1
                 # Het boek ligt waar de voet LANDT: vanaf de zakkende helft van de zwaai en tijdens de stand erna; bij het

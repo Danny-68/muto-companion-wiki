@@ -32,7 +32,8 @@ vanuit dezelfde map. Beweeg nooit zonder eerst een dry-run en een aankondiging.
 |---|---|
 | `contactd.py` | host-daemon: leest GPIO13/26/19 (250 Hz), serveert `get` op `127.0.0.1:8421`, logt wissels. Nodig omdat de container geen GPIO-bibliotheek heeft. Claimt de pinnen exclusief. |
 | `contact_compensator.py` | logica: een zwaaiende voet stopt met zakken zodra zijn schakelaar sluit en houdt die hoogte vast (zacht, begrensd, vastzittende schakelaar wordt genegeerd). Gebruikt door `drivers/phoenix_gait.py` (`foot_targets(contacts=...)`). |
-| `phoenix_contact_selftest.py` | hele gait tegen een nagebouwd boek, met MutoLib-IK (draait in de container). |
+| `phoenix_contact_selftest.py` | hele gait tegen een nagebouwd boek (voet loopt 0,10 s achter), met MutoLib-IK (draait in de container). |
+| `comp_replay.py` | speelt echte schakelaarstanden uit een run opnieuw door de compensator (zonder robot). |
 | `ik_check.py` | offline IK-haalbaarheid per voethoogte (telt de stille "ik Error"-meldingen van MutoLib). |
 | `walk_with_contacts.py` | `--gait firmware|phoenix --lift MM --speed M/S [--compensate]`: 50 cm lopen, schakelaars + servohoeken + kanteling loggen, tabel/grafiek. |
 
@@ -68,5 +69,31 @@ Belangrijke bevindingen:
   (RF 4 mm, LR 8 mm, kanteling gelijk).
 - Sluit-hoogte LM na het vlak zetten via de STM32-kalibratie: 2,5 mm (was 4,1).
 - `walk_with_contacts.py` bewaart de kantelmeting nu ook zonder `--compensate`.
-- Loop-vergelijking run 1 (vlak, zonder compensatie, `runs/20261129_082358_phoenix60`): 0,501 m, zijdrift 6,5 cm, roll/pitch-bereik
-  1,7/1,9 graden, regelmatig tripod-patroon; RR-contact valt in elke stand kort weg. Runs 2-4 (met compensatie, boek) volgen.
+- Run 1 (vlak, zonder compensatie) liep stabiel met een regelmatig tripod-patroon; RR-contact valt in elke stand kort weg.
+
+### Loop-vergelijking: vlak en boek van ~3 cm, met en zonder compensatie
+Telkens 50 cm, Python-gait, 60 mm voetzwaai, 4,5 cm/s. "< 3 voeten" = aandeel van de looptijd (vanaf 1 s na de start) met minder
+dan drie dichte schakelaars, uit `events.csv`. De kanteling wordt maar ~2x per seconde gemeten. **Een run per instelling.**
+
+| Run (map in `runs/`) | Situatie | Zijdrift | Roll- / pitch-bereik | < 3 voeten | Langste |
+|---|---|---|---|---|---|
+| `20261129_082358_phoenix60` | 1: vlak, zonder | 6,2 cm | 1,7 / 1,9 gr | 2,5% | 0,06 s |
+| `20261129_092139_phoenix60comp` | 2: vlak, met (oude compensator) | 8,6 cm | 2,0 / 2,4 gr | 2,9% | 0,07 s |
+| `20261129_093100_phoenix60` | boek te ver weg: pas de laatste passen erop | 8,9 cm | 2,8 / 5,3 gr | 7,4% | 0,20 s |
+| `20261129_093919_phoenix60` | 3: boek, zonder | 4,1 cm | 4,8 / 6,3 gr | 38,6% | 0,65 s |
+| `20261129_094158_phoenix60comp` | 4: boek, met (nieuwe compensator) | 7,8 cm | 4,3 / 6,1 gr | 23,7% | 0,52 s |
+
+### Compensator met vertragingscorrectie
+Uit run 2 bleek dat de echte voet achterloopt op de opdracht: bij het neerkomen 0,05-0,13 s (mediaan 0,10 s), en de schakelaar gaat
+na het optillen pas open op zwaai 0,12-0,24. De oude versie merkte contact daardoor veel te laag op en keurde zwaaien van RR af.
+Nu: oppervlak = de hoogte die 0,10 s eerder is opgedragen; "vastzittend"-venster later (zwaai 0,35-0,55); oppervlak lager dan 10 mm
+wordt genegeerd; na een landing sneller omhoog. `comp_replay.py <runmap>` speelt de echte schakelaarstanden uit `compensatie.csv`
+opnieuw af (run 2: oud keurt 6 zwaaien af, nieuw 0 en geen landingen).
+
+Run 4: LF 3 landingen (28/32/18 mm vastgehouden), LM 3 (12/13/23 mm), andere poten geen. Nog niet goed: een stap van LF op het boek
+werd gemist (contact pas ver in de stand), een keer bleef LF in de lucht hangen, en bij contact helemaal aan het einde van de zwaai
+is de hoogteschatting gevoelig voor de aangenomen vertraging. In de eindstand is niets van de compensatie te zien: de stop-sequentie
+zet alle poten terug naar neutraal.
+
+Volgende stappen: (1) een voet zonder contact in de stand rustig laten zoeken (alleen omlaag, begrensd, standaard uit); (2) na vroeg
+contact het looptempo tijdelijk verhogen, met als voorwaarde dat de andere groep pas optilt als de nieuwe voeten staan.

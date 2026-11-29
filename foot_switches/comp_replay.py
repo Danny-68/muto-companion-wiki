@@ -14,8 +14,9 @@ SWITCH = {'LF': 0.7, 'LM': 2.5, 'LR': 3.3, 'RF': 0.7, 'RM': 5.0, 'RR': 12.6}    
 DT, CYCLE, LIFT = 0.02, 1.6, 60.0
 
 
-def replay(rows, module):
-    comp = module.ContactCompensator(range(6), {i: SWITCH[n] for i, n in enumerate(LEGS)})
+def replay(rows, module, search=False):
+    kw = {'search': True} if search else {}
+    comp = module.ContactCompensator(range(6), {i: SWITCH[n] for i, n in enumerate(LEGS)}, **kw)
     early = {n: 0 for n in LEGS}
     seen = {n: False for n in LEGS}
     for k, r in enumerate(rows):
@@ -44,11 +45,14 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('run')
     ap.add_argument('--module', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'contact_compensator.py'))
+    ap.add_argument('--search', action='store_true', help='ook het zoeken van zwevende voeten aanzetten')
     a = ap.parse_args()
     rows = list(csv.DictReader(open(os.path.join(a.run, 'compensatie.csv'))))
-    comp, early = replay(rows, load(a.module))
+    comp, early = replay(rows, load(a.module), a.search)
     print(f"{len(rows)} regels, module {a.module}")
     for i, n in enumerate(LEGS):
         ev = [e for e in comp.events if e[0] == i]
         print(f"{n}: {len(ev)} landingen" + (f", geschatte hoogtes {[round(e[2] - SWITCH[n], 1) for e in ev]} mm boven de grond" if ev else "")
-              + f"; zwaaien afgekeurd als 'vastzittend': {early[n]}")
+              + f"; zwaaien afgekeurd als 'vastzittend': {early[n]}"
+              + (f"; gezocht {len(sr)}x, gezakt {[e[1] for e in sr]} mm, contact gevonden {sum(e[2] for e in sr)}x" if a.search and (
+                  sr := [e for e in comp.searches if e[0] == i]) else ("; niet gezocht" if a.search else "")))

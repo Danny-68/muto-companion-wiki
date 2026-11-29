@@ -230,7 +230,7 @@ class HardwareInterface:
     MutodSerialShim (mutod_client.py), zodat mutod de enige eigenaar van
     /dev/myserial blijft (Fase 1 briefing §2, architectuurbeslissing 1)."""
 
-    def __init__(self, port='/dev/myserial', exec_time_ms=18, ser=None):
+    def __init__(self, port='/dev/myserial', exec_time_ms=18, ser=None, settle_s=1.0):
         from MutoLib import Servo, Leg, point3d
         self._point3d = point3d
         self._ser = ser if ser is not None else serial.Serial(port, 115200, timeout=0.1)
@@ -246,11 +246,13 @@ class HardwareInterface:
         for i, leg in enumerate(self._legs):
             leg.move_tip(point3d(*NEUTRAL_POS[i]))
         _flush_if_batched(self._ser)
-        time.sleep(1.0)
+        time.sleep(settle_s)
         print(f"[HW] MutoLib geladen, 6 poten op {port}")
 
-    def send(self, positions):
+    def send(self, positions, force=False):
         for i, (x, y, z) in enumerate(positions):
+            if force:        # MutoLib stuurt niets als het doel gelijk is aan het vorige: dat doel eerst "vergeten"
+                self._legs[i]._tip_pos = self._point3d(1e9, 1e9, 1e9)
             self._legs[i].move_tip(self._point3d(x, y, z))
         _flush_if_batched(self._ser)
 

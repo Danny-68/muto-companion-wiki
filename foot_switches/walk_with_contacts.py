@@ -136,12 +136,12 @@ DRIVER_SRC = ("source /opt/ros/humble/setup.bash && source /root/yahboomcar_ros2
               " && source /root/yahboomcar_ros2_ws/yahboomcar_ws/install/setup.bash")
 
 
-def start_phoenix_driver(lift_mm, compensate=False):
-    for f in ("phoenix_driver.py", "phoenix_gait.py", "mutod_client.py", "contact_compensator.py"):
+def start_phoenix_driver(lift_mm, compensate=False, search=False, hold=False, level=False, imu=False):
+    for f in ("phoenix_driver.py", "phoenix_gait.py", "mutod_client.py", "contact_compensator.py", "stance_holder.py", "imu_leveler.py"):
         subprocess.run(["docker", "cp", f"/home/pi/{f}", f"humble_run:/root/{f}"], check=True, capture_output=True)
     subprocess.run(["docker", "exec", "humble_run", "pkill", "-f", "[p]hoenix_driver.py"], capture_output=True)
     subprocess.run(["docker", "exec", "humble_run", "rm", "-rf", "/tmp/phoenix_driver.log", "/tmp/phoenix_logs"], capture_output=True)   # geen oud log laten meetellen
-    env = f"PHOENIX_LIFT_MM={lift_mm:g} PHOENIX_LOG_DIR=/tmp/phoenix_logs" + (" PHOENIX_CONTACT=1" if compensate else "")
+    env = f"PHOENIX_LIFT_MM={lift_mm:g} PHOENIX_LOG_DIR=/tmp/phoenix_logs" + (" PHOENIX_CONTACT=1" if compensate else "") + (" PHOENIX_SEARCH=1" if search else "") + (" PHOENIX_HOLD=1" if hold else "") + (" PHOENIX_LEVEL=1" if level else "") + (" PHOENIX_IMU_LOG=1" if imu else "")
     time.sleep(1.0)
     subprocess.run(["docker", "exec", "-d", "humble_run", "bash", "-c",
                     f"{DRIVER_SRC} && cd /root && {env} exec python3 phoenix_driver.py > /tmp/phoenix_driver.log 2>&1"],
@@ -159,6 +159,18 @@ def start_phoenix_driver(lift_mm, compensate=False):
                 print("FOUT: contact-compensatie is niet aangezet in de driver; log:\n" + log[-500:]); return False
             if compensate:
                 print("contact-compensatie AAN in de driver (alle zes poten)")
+            if search and "zoeken van zwevende voeten AAN" not in log:
+                print("FOUT: zoeken is niet aangezet in de driver; log:\n" + log[-500:]); return False
+            if search:
+                print("zoeken van zwevende voeten AAN in de driver")
+            if hold and "sta-stand vasthouden AAN" not in log:
+                print("FOUT: vasthouden is niet aangezet in de driver; log:\n" + log[-500:]); return False
+            if hold:
+                print("sta-stand vasthouden AAN in de driver")
+            if level and "IMU-waterpas AAN" not in log:
+                print("FOUT: waterpas is niet aangezet in de driver; log:\n" + log[-500:]); return False
+            if level:
+                print("IMU-waterpas AAN in de driver")
             return True
     print("FOUT: phoenix_driver startte niet; log:\n" + log[-600:])
     return False
@@ -241,7 +253,15 @@ def main(argv):
     ap.add_argument("--lift", type=float, default=40.0, help="voethoogte in mm voor --gait phoenix (20..70, standaard 40)")
     ap.add_argument("--compensate", action="store_true",
                     help="alleen met --gait phoenix: alle zes poten stoppen met zakken zodra hun schakelaar sluit (contactd + driver)")
+    ap.add_argument("--search", action="store_true",
+                    help="alleen met --compensate: een voet zonder contact in de stand zakt rustig tot de schakelaar sluit (max 15 mm)")
+    ap.add_argument("--hold", action="store_true",
+                    help="alleen met --gait phoenix: de driver houdt de sta-stand vast zolang hij stilstaat (tot een stopopdracht)")
+    ap.add_argument("--imu", action="store_true", help="alleen met --gait phoenix: IMU 15x per seconde loggen (imu_snel.csv)")
+    ap.add_argument("--level", action="store_true",
+                    help="alleen met --gait phoenix en --hold: lichaam waterpas houden met de IMU (zet --imu ook aan)")
     args = ap.parse_args(argv)
+    args.imu = args.imu or args.level
     if args.selftest:
         return selftest()
 
@@ -250,7 +270,19 @@ def main(argv):
     if args.compensate and args.gait != "phoenix":
         print("FOUT: --compensate werkt alleen met --gait phoenix")
         return 2
-    tag = "firmware" if args.gait == "firmware" else f"phoenix{args.lift:g}" + ("comp" if args.compensate else "")
+    if args.hold and args.gait != "phoenix":
+        print("FOUT: --hold werkt alleen met --gait phoenix")
+        return 2
+    if args.imu and args.gait != "phoenix":
+        print("FOUT: --imu en --level werken alleen met --gait phoenix")
+        return 2
+    if args.level and not args.hold:
+        print("FOUT: --level werkt alleen samen met --hold (anders staat de beginstand scheef)")
+        return 2
+    if args.search and not args.compensate:
+        print("FOUT: --search werkt alleen samen met --compensate")
+        return 2
+    tag = "firmware" if args.gait == "firmware" else f"phoenix{args.lift:g}" + ("comp" if args.compensate else "") + ("zoek" if args.search else "") + ("vast" if args.hold else "") + ("pas" if args.level else "")
     out = os.path.join(OUT_ROOT, time.strftime("%Y%m%d_%H%M%S") + "_" + tag)
     if args.go:
         os.makedirs(out, exist_ok=True)
@@ -272,7 +304,7 @@ def main(argv):
             print("DRY-RUN: niets gestuurd. Met --go (na akkoord) loopt de robot echt." if rc == 0 else f"dry-run eindigde met code {rc}")
             return rc
 
-        if args.gait == "phoenix" and not start_phoenix_driver(args.lift, args.compensate):
+        if args.gait == "phoenix" and not start_phoenix_driver(args.lift, args.compensate, args.search, args.hold, args.level, args.imu):
             stop_phoenix_driver()
             return 4
         tele = TelemetryLogger()
@@ -294,7 +326,7 @@ def main(argv):
         tele.stop()
         subprocess.run(["docker", "cp", "humble_run:/tmp/walk_log.csv", os.path.join(out, "walk_log.csv")], capture_output=True)
         if args.gait == "phoenix":      # kanteling altijd (ook zonder compensatie, anders is er niets te vergelijken)
-            for name in ("kanteling.csv",) + (("compensatie.csv",) if args.compensate else ()):
+            for name in ("kanteling.csv",) + (("compensatie.csv",) if args.compensate else ()) + (("imu_snel.csv",) if args.imu else ()):
                 subprocess.run(["docker", "cp", f"humble_run:/tmp/phoenix_logs/{name}", os.path.join(out, name)], capture_output=True)
     finally:
         close()
@@ -381,7 +413,8 @@ def main(argv):
             print("\n=== contact-compensatie (poot stopt met zakken bij contact) ===")
             for leg, r in cs.items():
                 st = "-" if r["stale_pct"] is None else f"{r['stale_pct']:.0f}%"
-                print(f"{leg}: {r['landings']} landingen, grootste vastgehouden hoogte {r['hold_max_mm']:.0f} mm, {st} van de tijd zonder verse contactgegevens (open-loop)")
+                zk = f"; {r['searches']}x gezocht, diepste {r['search_max_mm']:.0f} mm" if args.search and r.get("searches") is not None else ""
+                print(f"{leg}: {r['landings']} landingen, grootste vastgehouden hoogte {r['hold_max_mm']:.0f} mm, {st} van de tijd zonder verse contactgegevens (open-loop){zk}")
         except (OSError, KeyError, ValueError):
             print("WAARSCHUWING: geen compensatie-log van de driver gevonden")
     png = ca.draw_png(os.path.join(out, "contacten.png"), iv, t0 - 0.5, t1, progress=rows, attitude=att_series,

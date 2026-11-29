@@ -63,6 +63,16 @@ try:
     from contact_compensator import ContactCompensator
 except ImportError:
     ContactCompensator = None
+try:
+    from stance_holder import StanceHolder, HOLD_PERIOD_S
+except ImportError:
+    StanceHolder = None
+try:
+    from imu_leveler import ImuLeveler
+except ImportError:
+    ImuLeveler = None
+IMU_FAST_HZ = 15.0            # 29 nov 2026: snelle IMU-uitlezing (eigen thread en eigen verbinding, los van de gait-lus)
+IMU_REF_WINDOW_S = 1.0        # referentie = gemiddelde van de laatste seconde stilstand
 CONTACT_LEGS = {0: 'RF', 1: 'RM', 2: 'RR', 3: 'LR', 4: 'LM', 5: 'LF'}   # poot-index in PhoenixGait -> naam in contactd
 # Hoogte (mm) boven de belaste stand waarop elke schakelaar al sluit: MEDIAAN van 5 metingen op 28 nov 2026
 # (foot_contact_legs.py). De compensator trekt dit van de gemeten landingshoogte af.
@@ -199,6 +209,53 @@ def _require_mutod():
         sys.exit(1)
 
 
+class ImuReader(threading.Thread):
+    """Leest roll/pitch IMU_FAST_HZ keer per seconde via een EIGEN mutod-verbinding. latest() = (ouderdom_s, roll, pitch) of None;
+    reference() = gemiddelde (roll, pitch) van de laatste IMU_REF_WINDOW_S, of None bij minder dan 5 metingen."""
+    def __init__(self, client, hz=IMU_FAST_HZ):
+        super().__init__(daemon=True)
+        self.client, self.period = client, 1.0 / hz
+        self._halt = threading.Event()
+        self._latest = None
+        self._recent = []
+        self._guard = threading.Lock()
+        self.on_sample = None          # optioneel: functie(t_unix, roll, pitch), voor het logbestand
+        self.errors = 0
+
+    def run(self):
+        while not self._halt.is_set():
+            a = time.monotonic()
+            try:
+                r = self.client.read_attitude()
+                roll, pitch = r['roll_deg'], r['pitch_deg']
+                with self._guard:
+                    self._latest = (a, roll, pitch)
+                    self._recent = [s for s in self._recent if a - s[0] <= IMU_REF_WINDOW_S] + [(a, roll, pitch)]
+                if self.on_sample is not None:
+                    self.on_sample(time.time(), roll, pitch)
+            except (ConnectionError, RuntimeError, KeyError, ValueError, OSError):
+                self.errors += 1
+            self._halt.wait(max(0.0, self.period - (time.monotonic() - a)))
+
+    def latest(self):
+        with self._guard:
+            s = self._latest
+        return None if s is None else (time.monotonic() - s[0], s[1], s[2])
+
+    def reference(self):
+        now = time.monotonic()
+        with self._guard:
+            s = [x for x in self._recent if now - x[0] <= IMU_REF_WINDOW_S]
+        if len(s) < 5:
+            return None
+        return (sum(x[1] for x in s) / len(s), sum(x[2] for x in s) / len(s))
+
+    def stop(self):
+        self._halt.set()
+        if self.is_alive():
+            self.join(timeout=2.5)
+
+
 class PhoenixDriver(Node):
     def __init__(self):
         super().__init__('phoenix_driver')
@@ -212,7 +269,11 @@ class PhoenixDriver(Node):
             SWITCH_OFFSET_MM['RM'] = 0.0
             self.get_logger().info('poot-correctie UIT (PHOENIX_NO_CALIB=1)')
         shim = MutodSerialShim(self.mutod)
-        self.iface = HardwareInterface(exec_time_ms=18, ser=shim)
+        # 29 nov 2026: sta-stand vasthouden (optioneel, env PHOENIX_HOLD=1), zie stance_holder.py. Dan niet 1 s wachten na de eerste
+        # stand: de deadman van mutod (0,6 s) zou intussen drie poten al terugzetten.
+        hold = os.environ.get('PHOENIX_HOLD') == '1' and StanceHolder is not None
+        self.holder = None
+        self.iface = HardwareInterface(exec_time_ms=18, ser=shim, settle_s=0.2 if hold else 1.0)
         self.engine = PhoenixGait()
         self.gait = GAITS['tripod']  # UITSLUITEND tripod, per expliciete eis
         self.contacts = None
@@ -221,8 +282,11 @@ class PhoenixDriver(Node):
             if ContactCompensator is None:
                 self.get_logger().error('PHOENIX_CONTACT=1 maar contact_compensator.py ontbreekt: open-loop')
             else:
+                search = os.environ.get('PHOENIX_SEARCH') == '1'      # 29 nov 2026: zwevende voet laten zoeken, standaard uit
                 self.engine.comp = ContactCompensator(CONTACT_LEGS.keys(),
-                                                      {i: SWITCH_OFFSET_MM[n] for i, n in CONTACT_LEGS.items()})
+                                                      {i: SWITCH_OFFSET_MM[n] for i, n in CONTACT_LEGS.items()}, search=search)
+                if search:
+                    self.get_logger().info('zoeken van zwevende voeten AAN')
                 self.contacts = ContactClient()
                 self.contacts.start()
                 self.get_logger().info('contact-compensatie AAN (alle zes poten via contactd; zonder verse standen: open-loop)')
@@ -231,7 +295,8 @@ class PhoenixDriver(Node):
             os.makedirs(_ld, exist_ok=True)
             self._clog = open(os.path.join(_ld, 'compensatie.csv'), 'w')
             self._clog.write('t_unix,' + ','.join(f'{n}_geland,{n}_hold_mm,{n}_contact' for n in CONTACT_LEGS.values()) + ','
-                             + ','.join(f'{n}_zwaai,{n}_vroeg,{n}_cmd_mm' for n in CONTACT_LEGS.values()) + '\n')
+                             + ','.join(f'{n}_zwaai,{n}_vroeg,{n}_cmd_mm' for n in CONTACT_LEGS.values()) + ','
+                             + ','.join(f'{n}_zoek_mm' for n in CONTACT_LEGS.values()) + '\n')
             self._alog = open(os.path.join(_ld, 'kanteling.csv'), 'w')
             self._alog.write('t_unix,roll_deg,pitch_deg,yaw_deg\n')
         # 22 nov 2026: voethoogte van de zwaaibeweging instelbaar via PHOENIX_LIFT_MM (begrensd 20..70 mm; zonder variabele blijft
@@ -241,6 +306,25 @@ class PhoenixDriver(Node):
         if _lift:
             self.gait.lift_height = clamp(float(_lift), 20.0, 70.0)
             self.get_logger().info(f'lift_height = {self.gait.lift_height:.0f} mm (PHOENIX_LIFT_MM)')
+
+        # 29 nov 2026: IMU-waterpas (env PHOENIX_LEVEL=1, standaard uit) en/of alleen snel loggen (env PHOENIX_IMU_LOG=1).
+        self.leveler = self.imu_reader = self._ilog = None
+        want_level = os.environ.get('PHOENIX_LEVEL') == '1'
+        if want_level and ImuLeveler is None:
+            self.get_logger().error('PHOENIX_LEVEL=1 maar imu_leveler.py ontbreekt: geen waterpas')
+            want_level = False
+        if want_level or os.environ.get('PHOENIX_IMU_LOG') == '1':
+            self.imu_reader = ImuReader(MutodClient(MUTOD_HOST, MUTOD_PORT))
+            if want_level:
+                self.leveler = ImuLeveler([(p[0], p[1]) for p in NEUTRAL_POS])
+                self.get_logger().info('IMU-waterpas AAN (referentie = stand vlak voor het lopen)')
+                if os.environ.get('PHOENIX_HOLD') != '1':
+                    self.get_logger().warn('waterpas zonder PHOENIX_HOLD: de beginstand staat dan scheef')
+            if _ld:
+                self._ilog = open(os.path.join(_ld, 'imu_snel.csv'), 'w')
+                self._ilog.write('t_unix,roll_deg,pitch_deg,ref_roll,ref_pitch,corr_roll,corr_pitch\n')
+                self.imu_reader.on_sample = self._log_imu
+            self.imu_reader.start()
 
         self.travel_x = 0.0
         self.travel_y = 0.0  # Fase 6 (12 sep 2026): zijwaarts, zie cb()/PROBLEMS.md-noot hieronder
@@ -255,14 +339,48 @@ class PhoenixDriver(Node):
         self.sub = self.create_subscription(Twist, 'cmd_vel', self.cb, 10)
         self.create_timer(0.3, self.timeout_check)
         self.create_timer(DT, self._step)
+        if os.environ.get('PHOENIX_HOLD') == '1' and StanceHolder is None:
+            self.get_logger().error('PHOENIX_HOLD=1 maar stance_holder.py ontbreekt: sta-stand wordt niet vastgehouden')
 
         self.imu_pub = self.create_publisher(Imu, 'imu_stm32', 10)
         self.create_timer(1.0 / STM32_IMU_HZ, self._publish_stm32_yaw)
 
         self.settling_pub = self.create_publisher(Bool, 'pose_settling', 10)
         self.create_timer(0.5, self._publish_settling)
+        if hold:
+            self.holder = StanceHolder(self._stop_epoch, lambda: self.iface.send(list(NEUTRAL_POS), force=True),
+                                       self.get_logger().info)
+            if self.holder.arm():
+                self.holder.tick(True)
+                self.create_timer(HOLD_PERIOD_S, self._hold_tick)
+                self.get_logger().info('sta-stand vasthouden AAN (stopt na een stopopdracht; mutods deadman blijft actief)')
+            else:
+                self.holder = None
         self.get_logger().info(
             'Phoenix driver gestart (tripod-only, PhoenixGait i.p.v. STM32-firmware-gait)')
+
+    def _log_imu(self, t, roll, pitch):
+        lv = self.leveler
+        ref = lv.ref if lv is not None and lv.ref is not None else ('', '')
+        corr = lv.corr if lv is not None else ('', '')
+        self._ilog.write(','.join(map(str, [f'{t:.3f}', roll, pitch, ref[0], ref[1], corr[0], corr[1]])) + '\n')
+        self._ilog.flush()
+
+    def _level(self, positions):
+        """Past de waterpas-correctie toe (alleen met PHOENIX_LEVEL=1; anders onveranderd)."""
+        if self.leveler is None:
+            return positions
+        return self.leveler.apply(positions, NEUTRAL_POS, DT, self.imu_reader.latest())
+
+    def _stop_epoch(self):
+        r = self.mutod.send_command({'jsonrpc': '2.0', 'id': 1, 'method': 'robot.state'})
+        return r['result']['safety']['stop_epoch']
+
+    def _hold_tick(self):
+        try:
+            self.holder.tick(self.state == 'idle')
+        except (ConnectionError, RuntimeError) as exc:
+            self.get_logger().warn(f'sta-stand sturen mislukt: {exc}', throttle_duration_sec=5.0)
 
     def cb(self, msg):
         self.last_cmd = self.get_clock().now()
@@ -292,6 +410,15 @@ class PhoenixDriver(Node):
                 if self.state == 'idle':
                     self.state = 'moving'
                     self.target_speed = 1.0
+                    if self.holder is not None:      # nieuwe loopopdracht: stop_epoch opnieuw vastleggen
+                        self.holder.arm()
+                    if self.leveler is not None:     # referentie = hoe hij nu (stilstaand) staat
+                        ref = self.imu_reader.reference()
+                        self.leveler.set_reference(ref)
+                        if ref is None:
+                            self.get_logger().warn('waterpas: geen verse IMU-metingen, deze loop zonder correctie')
+                        else:
+                            self.get_logger().info(f'waterpas referentie roll {ref[0]:+.2f} pitch {ref[1]:+.2f}')
             elif self.state == 'moving' and self.zero_since is None:
                 # Zie STOP_DEBOUNCE_S -- niet meteen stoppen, eerst afwachten
                 # of dit een kortstondige dip is (normaal Nav2-controllergedrag)
@@ -320,7 +447,7 @@ class PhoenixDriver(Node):
             self.global_phase, self.gait,
             travel_x=travel_x, travel_z=travel_y, rotate=rotate,
             target_speed=target_speed, body_sway=True, body_dip=True, contacts=ct)
-        self.iface.send(positions)
+        self.iface.send(self._level(positions))
         self._log_comp(ct)
         self.global_phase = (self.global_phase + DT / self.gait.cycle_time_s) % 1.0
 
@@ -337,6 +464,7 @@ class PhoenixDriver(Node):
         for leg in CONTACT_LEGS:          # 29 nov 2026: zwaaifase, afgekeurd-vlag en opgedragen hoogte, voor analyse achteraf
             st = self.engine.comp.state[leg]
             row += ['' if st['swing_t'] is None else f"{st['swing_t']:.3f}", int(st['early']), f"{st['cur']:.1f}"]
+        row += [f"{self.engine.comp.state[leg]['depth']:.1f}" for leg in CONTACT_LEGS]    # hoeveel gezakt bij het zoeken
         self._clog.write(','.join(map(str, row)) + '\n')
         self._clog.flush()
 
@@ -386,6 +514,7 @@ class PhoenixDriver(Node):
                 self.global_phase, self.gait,
                 travel_x=last_travel_x, travel_z=last_travel_y, rotate=last_rotate,
                 target_speed=0.0, body_sway=True, body_dip=True, contacts=ct)
+            positions = self._level(positions)     # waterpas blijft aan tijdens het uitlopen (geen sprong)
             self.iface.send(positions)
             last_pos = positions
             time.sleep(DT)
@@ -429,6 +558,8 @@ class PhoenixDriver(Node):
     def destroy_node(self):
         if self.state == 'moving':
             self._do_stable_stop()
+        if self.imu_reader is not None:
+            self.imu_reader.stop()
         self.iface.destroy()
         super().destroy_node()
 

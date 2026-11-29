@@ -19,10 +19,11 @@ HZ, CYCLE = 50, 1.6
 LEFT = (3, 4, 5)
 ALL = (0, 1, 2, 3, 4, 5)
 OFFS = {0: 0.7, 1: 0.0, 2: 12.6, 3: 3.3, 4: 2.5, 5: 0.7}      # gemeten sluit-hoogtes per poot-index
-def run(book_mm=None, book_cycle=1, comp=True, lift=60.0, contacts_on=True, cycles=4, sensors=ALL, book_legs=LEFT, lag=5):
+def run(book_mm=None, book_cycle=1, comp=True, lift=60.0, contacts_on=True, cycles=4, sensors=ALL, book_legs=LEFT, lag=5,
+        search=False, dead=()):
     gait = GAITS["tripod"]; gait.lift_height = lift
     eng = PhoenixGait()
-    if comp: eng.comp = ContactCompensator(sensors, {l: OFFS[l] for l in sensors})
+    if comp: eng.comp = ContactCompensator(sensors, {l: OFFS[l] for l in sensors}, search=search)
     prev = None; out = []
     n = int(cycles * CYCLE * HZ)
     for k in range(n):
@@ -40,7 +41,7 @@ def run(book_mm=None, book_cycle=1, comp=True, lift=60.0, contacts_on=True, cycl
                 # begin van een zwaai staat de voet op de (vlakke of boek-)ondergrond waar hij vandaan komt.
                 on_book = book_mm is not None and leg in book_legs and ((lcyc == book_cycle and lp >= 0.25) or (lcyc == book_cycle + 1 and lp < 0.25))
                 surface = book_mm if on_book else 0.0
-                ct[leg] = bool(zoff is not None and zoff <= surface + OFFS[leg] + 0.5)      # elke schakelaar sluit op zijn eigen hoogte
+                ct[leg] = bool(zoff is not None and zoff <= surface + OFFS[leg] + 0.5) and leg not in dead   # eigen sluit-hoogte
         pos, _ = eng.foot_targets(phase, gait, travel_x=0.757, target_speed=1.0, body_sway=True, body_dip=True, contacts=ct)
         prev = pos; out.append(pos)
     return out, eng
@@ -116,6 +117,72 @@ try:
     apply_neutral_adjust({4: (40.0, 0.0)}); check("14 te grote aanpassing geweigerd", False)
 except ValueError:
     check("14 te grote aanpassing geweigerd", True)
+
+# -- zoeken van een zwevende voet: hele gait ------------------------------------------------------
+flat_s, engs = run(search=True)
+dev = max(abs(a[leg][2] - b[leg][2]) for a, b in zip(base, flat_s) for leg in ALL)
+check(f"15 zoeken aan, vlakke grond: niet gezocht ({len(engs.comp.searches)}x), baan gelijk aan de oude (afwijking {dev:.2f} mm)",
+      not engs.comp.searches and dev < 1e-9)
+hole, engh = run(book_mm=-12.0, book_cycle=1, book_legs=(5,), search=True)
+low = min(hole[k][5][2] - base[k][5][2] for k in range(len(base)))
+others = max(abs(hole[k][leg][2] - base[k][leg][2]) for k in range(len(base)) for leg in range(5))
+found = [s for s in engh.comp.searches if s[0] == 5 and s[2]]
+check(f"16 kuil 12 mm onder linksvoor: die poot zakt {-low:.1f} mm en vindt grond; andere poten blijven gelijk ({others:.2f} mm)",
+      -15.0 - 1e-6 <= low <= -8.0 and found and others < 1e-9)
+back = max(abs(hole[k][5][2] - base[k][5][2]) for k in range(len(base) - int(CYCLE * HZ), len(base)))
+check(f"17 na de kuil is de baan weer normaal (afwijking {back:.2f} mm)", back < 1.0)
+dead, engd = run(search=True, dead=ALL)
+low = min(dead[k][leg][2] - base[k][leg][2] for k in range(len(base)) for leg in ALL)
+jump = max(abs(dead[k + 1][leg][2] - dead[k][leg][2]) for k in range(len(dead) - 1) for leg in ALL)
+check(f"18 slechtste geval, geen enkele schakelaar sluit: nooit meer dan 15 mm lager ({-low:.1f}), geen sprong ({jump:.1f} mm/tick)",
+      low >= -15.0 - 1e-6 and jump <= jb + 4.0)
+mix, engm = run(book_mm=30.0, book_cycle=1, book_legs=ALL, search=True)
+dz = max(mix[k][leg][2] - base[k][leg][2] for k in range(len(base)) for leg in ALL)
+jump = max(abs(mix[k + 1][leg][2] - mix[k][leg][2]) for k in range(len(mix) - 1) for leg in ALL)
+check(f"19 boek en zoeken samen: landingen blijven ({len(engm.comp.events)}), hoogte {dz:.1f} mm, geen sprong ({jump:.1f} mm/tick)",
+      len(engm.comp.events) >= 1 and dz >= 18.0 and jump <= jb + 4.0)
+apply_neutral_adjust({1: (0.0, -4.0)})          # zoals de driver nu
+adj_dead, _ = run(search=True, dead=ALL)
+adj_mix, _ = run(book_mm=30.0, book_cycle=1, book_legs=ALL, search=True)
+rec = {i: [] for i in range(6)}
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    legs = [Leg(i, srv) for i in range(6)]
+    for pos in adj_dead + adj_mix + hole:
+        for i, (x, y, z) in enumerate(pos): legs[i].move_tip(point3d(x, y, z))
+errs = sum(1 for l in buf.getvalue().splitlines() if "ik Error" in l)
+fm = min(a[1] for l in range(6) for a in rec[l]); fx = max(a[1] for l in range(6) for a in rec[l])
+tm = min(a[2] for l in range(6) for a in rec[l]); tb = max(a[2] for l in range(6) for a in rec[l])
+check(f"20 IK bij zoeken (ook slechtste geval): geen stille fouten ({errs}), femur {fm}..{fx}, tibia {tm}..{tb}",
+      errs == 0 and -85 < fm and fx < 90 and -90 < tm and tb < 90)
+apply_neutral_adjust({})
+
+# -- IMU-waterpas bovenop compensatie en zoeken: bereikbaarheid ------------------------------------
+from imu_leveler import ImuLeveler
+apply_neutral_adjust({1: (0.0, -4.0)})
+def angles(seqs):
+    global rec
+    rec = {i: [] for i in range(6)}
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        legs = [Leg(i, srv) for i in range(6)]
+        for pos in seqs:
+            for i, (x, y, z) in enumerate(pos): legs[i].move_tip(point3d(x, y, z))
+    a = [x for l in range(6) for x in rec[l]]
+    return (sum(1 for l in buf.getvalue().splitlines() if "ik Error" in l), min(v[1] for v in a), max(v[1] for v in a),
+            min(v[2] for v in a), max(v[2] for v in a))
+plain, worst = [], []
+for roll, pitch in ((11, 11), (-11, 11), (11, -11), (-11, -11)):
+    for seq in (run(search=True, dead=ALL)[0], run(book_mm=30.0, book_cycle=1, book_legs=ALL, search=True)[0]):
+        lv = ImuLeveler([(p[0], p[1]) for p in NEUTRAL_POS]); lv.set_reference((0.0, 0.0))
+        for _ in range(400): lv.step(0.02, (0.0, roll, pitch))
+        plain += seq
+        worst += [lv.apply(pos, NEUTRAL_POS, 0.02, (0.0, roll, pitch)) for pos in seq]
+e0, fm0, fx0, tm0, tb0 = angles(plain)
+errs, fm, fx, tm, tb = angles(worst)
+check(f"21 IK met volle waterpas ({len(worst)} standen): geen stille fouten ({errs}); femur {fm}..{fx} (zonder waterpas {fm0}..{fx0}), "
+      f"tibia {tm}..{tb} (zonder {tm0}..{tb0}); alles binnen -88..88", errs == 0 and fm >= -87 and fm >= fm0 - 2 and fx < 88 and -88 < tm and tb < 88)
+apply_neutral_adjust({})
 
 print(f"\n{'ALLES OK' if fails == 0 else f'{fails} FOUT(EN)'}")
 sys.exit(1 if fails else 0)

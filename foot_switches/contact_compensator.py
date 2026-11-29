@@ -15,6 +15,12 @@ vertrouwen; contact lager dan MIN_OBSTACLE_MM boven de normale grond = gewone gr
 voet (> HOLD_MAX_MM + PRELOAD_MM) telt niet; vastgehouden hoogte begrensd [0, HOLD_MAX_MM]; contact=None (geen/oude gegevens) = geen
 compensatie.
 
+Zoeken (optioneel, search=True, standaard UIT): heeft een voet in de stand SEARCH_AFTER_TICKS achter elkaar geen contact, dan
+zakt hij SEARCH_STEP_MM per tick tot de schakelaar sluit, hooguit SEARCH_MAX_MM onder de hoogte waarop de stand begon (en nooit lager
+dan SEARCH_MAX_MM onder de normale grond). Na SEARCH_UNTIL_TICK zakt hij niet meer (dan komt de wissel naar de andere groep). Alleen
+omlaag; bij contact trekt hij het stukje terug dat hij door de vertraging te ver is gegaan. Bij de volgende zwaai gaat de hoogte vloeiend
+terug naar de normale baan. Op vlakke grond (run 2) duurt het hooguit 0,08 s voor contact, en valt alleen RR heel kort weg na 0,74 s.
+
 Metingen uit run 2 (29 nov 2026, vlak, 50 Hz): bij het neerkomen loopt de voet 0,05-0,13 s achter (mediaan 0,10 s); bij het optillen
 gaat de schakelaar pas open op zwaai 0,12-0,24. Contact dat pas in de stand binnenkomt telt niet: met 0,10 s vertraging hoort daar
 een oppervlak van hooguit ~5 mm bij, dus gewone grond.
@@ -36,6 +42,10 @@ HOLD_MAX_MM = 40.0
 Z_OFF_MAX_MM = 64.0     # totale voethoogte boven de normale grond mag nooit hoger dan dit (tenzij de normale baan zelf hoger is): houdt de femur ruim binnen +-90
 MAX_STEP_MM = 2.0       # per tick (20 ms): zakken naar de vastgehouden hoogte, geen sprong
 LAND_STEP_MM = 5.0      # per tick: na een landing sneller OMHOOG, anders duwt de poot intussen het lichaam op
+SEARCH_AFTER_TICKS = 10 # 0,20 s achter elkaar geen contact in de stand: gaan zoeken
+SEARCH_UNTIL_TICK = 30  # na 0,60 s stand niet verder zakken (stand duurt 0,80 s)
+SEARCH_STEP_MM = 1.0    # per tick omlaag (50 mm/s)
+SEARCH_MAX_MM = 15.0    # hooguit zoveel omlaag
 
 
 def clamp(v, lo, hi):
@@ -43,7 +53,7 @@ def clamp(v, lo, hi):
 
 
 class ContactCompensator:
-    def __init__(self, legs, offsets_mm=None, lag_ticks=LAG_TICKS, land_step_mm=LAND_STEP_MM):
+    def __init__(self, legs, offsets_mm=None, lag_ticks=LAG_TICKS, land_step_mm=LAND_STEP_MM, search=False):
         """offsets_mm = {poot: mm}: hoogte boven de belaste stand waarop DIE schakelaar al sluit (verschilt per poot, gemeten
         28 nov 2026: 0..12,6 mm). Die wordt van de geschatte hoogte afgetrokken, anders blijft een vroeg sluitende poot te hoog
         staan en draagt hij geen gewicht. adjust() moet precies een keer per poot per tick (20 ms) worden aangeroepen."""
@@ -51,9 +61,12 @@ class ContactCompensator:
         self.offsets = dict(offsets_mm or {})
         self.lag = int(lag_ticks)
         self.land_step = float(land_step_mm)
+        self.search = bool(search)
+        self.searches = []          # (leg, gezakt in mm, gevonden True/False) per stand waarin gezocht is
         self.state = {l: {"was_swing": False, "base": 0.0, "hold": 0.0, "cur": 0.0, "planted": False,
                           "cnt": 0, "early": False, "z_first": 0.0, "swing_t": None,
-                          "hist": deque(maxlen=max(self.lag, 1))} for l in self.legs}
+                          "stance_k": None, "gap": 0, "touch": 0, "searching": False, "start": 0.0, "floor": 0.0,
+                          "depth": 0.0, "level": 0.0, "rec": None, "hist": deque(maxlen=max(self.lag, 1))} for l in self.legs}
         self.events = []            # (leg, swing_t, geschatte oppervlaktehoogte incl. sluit-hoogte) bij elke landing
 
     def _toward(self, cur, target):
@@ -75,6 +88,37 @@ class ContactCompensator:
             st["hold"] = clamp(st["z_first"] - off - PRELOAD_MM, 0.0, HOLD_MAX_MM)
             self.events.append((leg, swing_t, st["z_first"]))
 
+    def _search(self, leg, st, z_est, contact):
+        """Stand zonder contact: de voet zakt rustig (verlaagt hold) tot de schakelaar sluit. st['depth'] = totaal gezakt."""
+        if contact is None:                                    # geen verse gegevens: niets doen
+            st["gap"] = st["touch"] = 0
+            return
+        if contact:
+            st["gap"] = 0
+            if not st["searching"]:
+                return
+            st["touch"] += 1                                   # bij contact meteen niet verder zakken
+            if st["touch"] >= DEBOUNCE_TICKS:
+                # door de vertraging is de opdracht al lager dan de echte voet: terug naar waar hij raakte
+                z = st["cur"] if z_est is None else z_est
+                st["hold"] = clamp(z - self.offsets.get(leg, 0.0) - PRELOAD_MM, st["hold"], st["start"])
+                st["searching"] = False
+                st["depth"] = st["level"] - st["hold"]
+                self.searches[st["rec"]] = (leg, round(st["depth"], 1), True)
+            return
+        st["touch"] = 0
+        st["gap"] += 1
+        if st["gap"] < SEARCH_AFTER_TICKS or st["stance_k"] >= SEARCH_UNTIL_TICK or st["hold"] <= st["floor"]:
+            return
+        if not st["searching"]:
+            st["searching"], st["start"] = True, st["hold"]
+            if st["rec"] is None:
+                st["rec"] = len(self.searches)
+                self.searches.append((leg, 0.0, False))
+        st["hold"] = max(st["floor"], st["hold"] - SEARCH_STEP_MM)
+        st["depth"] = st["level"] - st["hold"]
+        self.searches[st["rec"]] = (leg, round(st["depth"], 1), False)
+
     def adjust(self, leg, swing_t, pos, nz, contact):
         """pos = (x, y, z) van de normale baan, nz = neutrale z, swing_t = voortgang van de zwaai (0..1, geeased) of None in stand.
         -> (x, y, z) met aangepaste hoogte."""
@@ -85,15 +129,21 @@ class ContactCompensator:
         z_est = (hist[0] if hist else 0.0) if self.lag > 0 else None
         st["swing_t"] = swing_t
         if swing_t is None:                                   # stand
-            st["was_swing"] = False
-            if st["planted"]:
-                st["cur"] = self._toward(st["cur"], st["hold"])
+            if st["was_swing"] or st["stance_k"] is None:     # begin van een stand
+                if not st["planted"]:
+                    st["hold"] = st["cur"] = 0.0
+                st.update(stance_k=0, gap=0, touch=0, searching=False, rec=None, depth=0.0, level=st["hold"],
+                          floor=max(st["hold"] - SEARCH_MAX_MM, -SEARCH_MAX_MM))
             else:
-                st["hold"] = st["cur"] = 0.0
+                st["stance_k"] += 1
+            st["was_swing"] = False
+            if self.search:
+                self._search(leg, st, z_est, contact)
+            st["cur"] = self._toward(st["cur"], st["hold"])
             z_off = st["cur"]
         else:
             if not st["was_swing"]:                           # begin van een nieuwe zwaai
-                st.update(was_swing=True, base=st["cur"], planted=False, cnt=0, early=False)
+                st.update(was_swing=True, base=st["cur"], planted=False, cnt=0, early=False, searching=False, depth=0.0)
             if not st["planted"]:
                 z_off = st["base"] * (1.0 - swing_t) + (z - nz)   # (z - nz) = de normale zwaai-opening
                 st["cur"] = z_off = min(z_off, max(z - nz, Z_OFF_MAX_MM))
@@ -216,6 +266,67 @@ def _selftest():
     check("17 echte vertraging 0,06-0,14 s (gemeten 0,05-0,13; correctie vast 0,10 s): altijd een landing, hoogte 12..40 mm",
           all(n == 1 and 12.0 <= h <= 40.0 for lag, h, n in res if lag <= 7))
     print("   vastgehouden hoogte op 30 mm per echte vertraging: " + ", ".join(f"{l * 20} ms -> {h:.0f} mm" for l, h, _ in res))
+    # -- zoeken van een zwevende voet (search=True) ------------------------------------------------
+    S = lambda off=0.0: ContactCompensator([0], {0: off}, search=True)
+    c = ContactCompensator([0])
+    z, _ = run(c, surface=-10.0)
+    check("18 zoeken UIT (standaard): kuil van 10 mm, baan exact gelijk aan open-loop", same(z, nominal(1)) and not c.searches)
+    ok = True
+    for lag in (2, 3, 4, 5, 6, 7):
+        for off in (0.7, 2.5, 3.3, 5.0, 12.6):
+            c = S(off)
+            z, _ = run(c, cycles=4, off=off, true_lag=lag)
+            ok = ok and not c.searches and same(z, nominal(4))
+    check("19 vlakke grond (vertraging 0,04-0,14 s, alle sluit-hoogtes): niet zoeken, baan exact gelijk", ok)
+    res = []
+    for lag in (2, 3, 4, 5, 6, 7):
+        c = S()
+        z, _ = run(c, surface=-10.0, true_lag=lag)
+        res.append((lag, z[2 * HALF - 1], c.searches))
+    check("20 kuil 10 mm: voet vindt de grond en stopt tussen -15 en -8 mm (vertraging 0,04-0,14 s)",
+          all(-15.0 - 1e-9 <= h <= -8.0 and len(sr) == 1 and sr[0][2] for _, h, sr in res))
+    print("   eindhoogte bij kuil 10 mm per echte vertraging: " + ", ".join(f"{l * 20} ms -> {h:.0f} mm" for l, h, _ in res))
+    c = S()
+    z, _ = run(c, surface=-10.0)
+    stance = z[HALF:2 * HALF]
+    first = next(i for i, v in enumerate(stance) if v < -0.01)
+    steps = [stance[i + 1] - stance[i] for i in range(len(stance) - 1)]
+    check(f"21 begint pas na 0,2 s zonder contact (stap {first}), zakt hooguit 1 mm per tick, trekt hooguit een paar mm terug",
+          first >= SEARCH_AFTER_TICKS - 1 and min(steps) >= -SEARCH_STEP_MM - 1e-9 and max(steps) <= LAND_STEP_MM + 1e-9
+          and max(stance[first:]) <= 1e-9)
+    c = S()
+    z, _ = run(c, surface=-30.0)
+    check("22 kuil 30 mm: stopt precies op -15 mm, gemeld als niet gevonden",
+          abs(min(z) + SEARCH_MAX_MM) < 1e-9 and abs(z[2 * HALF - 1] + SEARCH_MAX_MM) < 1e-9 and c.searches == [(0, 15.0, False)])
+    c = S()
+    z, _ = run(c, cycles=3, contact_fn=lambda k, t: False)
+    nom_step = max(abs(a - b) for a, b in zip(nominal(3)[1:], nominal(3)))
+    check("23 kapotte schakelaar (nooit contact): nooit dieper dan -15 mm en geen sprong in de zwaai daarna",
+          min(z) >= -SEARCH_MAX_MM - 1e-9 and max(abs(z[i + 1] - z[i]) for i in range(len(z) - 1)) <= nom_step + 2.0)
+    c = S()
+    z, _ = run(c, contact_fn=lambda k, t: not (HALF + 12 <= k < HALF + 17))
+    check("24 contact 0,1 s kwijt midden in de stand: niet zoeken", not c.searches and same(z, nominal(1)))
+    c = S()
+    z, _ = run(c, contact_fn=lambda k, t: k < HALF + SEARCH_UNTIL_TICK - 3)
+    check("25 contact pas laat in de stand kwijt (zoals RR): niet zoeken", not c.searches and same(z, nominal(1)))
+    c = S()
+    z, _ = run(c, surface=-10.0, none=True)
+    check("26 geen contactgegevens (None): niet zoeken", not c.searches and same(z, nominal(1)))
+    c = S()
+    z, _ = run(c, contact_fn=lambda k, t: HALF - 8 <= k < HALF)
+    check(f"27 te hoog vastgehouden voet zonder contact zakt maximaal 15 mm (eind {z[-1]:.0f} mm)",
+          len(c.events) == 1 and c.events[0][2] - PRELOAD_MM >= 10.0 and abs(z[-1] - (z[HALF + 6] - SEARCH_MAX_MM)) < 6.0
+          and len(c.searches) == 1 and c.searches[0][1] <= SEARCH_MAX_MM + 1e-9)
+    c = S(12.6)
+    z, _ = run(c, surface=-20.0, off=12.6)
+    check(f"28 vroeg sluitende schakelaar (12,6 mm), kuil 20 mm: zoekt en stopt tussen -15 en -5 mm (kreeg {z[-1]:.1f})",
+          -15.0 - 1e-9 <= z[-1] <= -5.0 and len(c.searches) == 1 and c.searches[0][2])
+    c = S(12.6)
+    z, _ = run(c, surface=-10.0, off=12.6)
+    check("29 BEPERKING: zo'n schakelaar ziet een kuil ondieper dan zijn sluit-hoogte niet (geen zoeken)", not c.searches)
+    c = S()
+    z, _ = run(c, contact_fn=lambda k, t: k >= HALF + 18)
+    check("30 na gevonden contact blijft de voet stil", c.searches[0][2] and max(z[HALF + 24:]) - min(z[HALF + 24:]) < 1e-9)
     print(f"\n{'ALLES OK' if fails == 0 else f'{fails} FOUT(EN)'}")
     return 1 if fails else 0
 

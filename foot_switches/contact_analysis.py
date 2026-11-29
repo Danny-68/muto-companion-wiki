@@ -158,6 +158,9 @@ def comp_summary(rows, t0, t1):
         if rows and f"{leg}_geland" not in rows[0]:
             continue      # oudere log met minder poten
         prev, n, hmax, nocontact, tot = 0, 0, 0.0, 0, 0
+        zk = f"{leg}_zoek_mm"
+        has_search = bool(rows) and zk in rows[0]
+        searches, smax, sprev = 0, 0.0, 0.0
         for r in rows:
             t = float(r["t_unix"])
             if not (t0 <= t <= t1):
@@ -169,7 +172,13 @@ def comp_summary(rows, t0, t1):
             prev = planted
             hmax = max(hmax, float(r[f"{leg}_hold_mm"]))
             nocontact += 1 if r[f"{leg}_contact"] == "" else 0
-        out[leg] = {"landings": n, "hold_max_mm": hmax, "stale_pct": 100.0 * nocontact / tot if tot else None, "ticks": tot}
+            if has_search:
+                depth = float(r[zk])
+                if depth > 0 and sprev == 0:
+                    searches += 1
+                sprev, smax = depth, max(smax, depth)
+        out[leg] = {"landings": n, "hold_max_mm": hmax, "stale_pct": 100.0 * nocontact / tot if tot else None, "ticks": tot,
+                    "searches": searches if has_search else None, "search_max_mm": smax if has_search else None}
     return out
 
 
@@ -314,6 +323,13 @@ def selftest():
     rws = ([crow(1.0 + 0.02 * k, 0, 0, 0) for k in range(10)] + [crow(1.2 + 0.02 * k, 1, 24.0, 1) for k in range(30)]
            + [crow(1.8 + 0.02 * k, 0, 0, 0) for k in range(10)])
     cs = comp_summary(rws, 0.0, 5.0)
+    zr = [dict(r, LF_zoek_mm=str(v), LM_zoek_mm="0", LR_zoek_mm="0", RF_zoek_mm="0", RM_zoek_mm="0", RR_zoek_mm="0")
+          for r, v in zip(rws * 6, (0, 1, 7, 0, 3, 0))]
+    for i, r in enumerate(zr):
+        r["t_unix"] = str(i * 0.5)
+    zs = comp_summary(zr, 0.0, 5.0)
+    check("25 zoek-samenvatting: twee keer gezocht, diepste 7 mm; log zonder zoek-kolom geeft None",
+          zs["LF"]["searches"] == 2 and zs["LF"]["search_max_mm"] == 7.0 and cs["LF"]["searches"] is None)
     check("19b oude log met drie poten: geen fout, alleen die drie", sorted(cs) == ["LF", "LM", "LR"])
     check("19 compensatie-samenvatting: LF 1 landing, hold 24 mm; LM/LR 100 % zonder contactgegevens",
           cs["LF"]["landings"] == 1 and cs["LF"]["hold_max_mm"] == 24.0 and cs["LM"]["stale_pct"] == 100.0 and cs["LF"]["stale_pct"] == 0.0)

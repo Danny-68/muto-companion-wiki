@@ -97,3 +97,45 @@ zet alle poten terug naar neutraal.
 
 Volgende stappen: (1) een voet zonder contact in de stand rustig laten zoeken (alleen omlaag, begrensd, standaard uit); (2) na vroeg
 contact het looptempo tijdelijk verhogen, met als voorwaarde dat de andere groep pas optilt als de nieuwe voeten staan.
+
+## Stand 29 nov 2026, middag
+
+### Nieuw (alles standaard uit)
+| Bestand | Wat | Status |
+|---|---|---|
+| zoeken in `contact_compensator.py` (`--search`) | voet zonder contact in de stand zakt 1 mm per tik, hooguit 15 mm | live 1 run |
+| `stance_holder.py` (`--hold`) | driver houdt de sta-stand vast tot een stopopdracht; mutods deadman ongewijzigd | live bevestigd |
+| `imu_leveler.py` (`--level`, `--imu`) | lichaam waterpas via de IMU, alle voeten als een vlak, hooguit 15 mm | **alleen offline getest** |
+| `imu_tilt_test.py` | handkanteltest: voorkant omhoog = pitch +, linkerkant omhoog = roll - ; geen meetbare vertraging t.o.v. de schakelaars | uitgevoerd |
+| `stance_hold_test.py`, `stance_driver_test.py` | metingen aan de sta-stand | uitgevoerd |
+| `walk_metrics.py` | vergelijkt runs: tijd met minder dan 3 voeten contact, kanteling, zoeken | |
+| `odom_still.py` | (in de container) verschuiving van de odometrie terwijl de robot stilstaat; controleren voor elke run | |
+
+### Metingen over het boek van ~3 cm
+| Run (map in `runs/`) | Instelling | < 3 voeten | Langste | Gem. roll / pitch |
+|---|---|---|---|---|
+| `20261129_093919_phoenix60` | zonder compensatie | 38,6% | 0,65 s | 2,5 / 2,1 gr |
+| `20261129_135127_phoenix60` | zonder compensatie | 37,1% | 0,51 s | 2,3 / 2,6 gr |
+| `20261129_094158_phoenix60comp` | compensatie | 23,7% | 0,52 s | 2,1 / 1,9 gr |
+| `20261129_134516_phoenix60comp` | compensatie | 29,5% | 0,76 s | 2,1 / 1,8 gr |
+| `20261129_134140_phoenix60compzoek` | compensatie + zoeken | 29,5% | 0,62 s | 1,7 / 2,1 gr |
+| `20261129_143454_phoenix60compvast` | compensatie + vasthouden (recht beginnen) | 31,7% | 0,50 s | 1,2 / 2,7 gr |
+
+`20261129_142623_phoenix60compvast` is **ongeldig**: de rf2o-odometrie verschoof in stilstand 0,65 m per 15 s (na herstart van de stack
+5 mm). Compensatie geeft meer steun dan niets; daarna is geen verbetering aangetoond. De spreiding tussen gelijke runs (~6
+procentpunt) is even groot als de gezochte effecten.
+
+### Bevinding sta-stand
+0,6 s na de laatste opdracht geeft mutod `stay_put()`; de STM32 zet dan RF, RR en LM terug in zijn standaardstand (voet 5-8 mm
+hoger), RM, LR en LF blijven staan (`runs/20261129_135641_stand`). `MutoLib` stuurt een ongewijzigde stand niet opnieuw.
+
+### Open problemen
+1. De compensator vergeet de vastgehouden hoogte bij elke zwaai en grijpt maar 1-3 keer per loop in.
+2. De eerste stap van LF op het boek wordt te hoog vastgehouden (37 mm op ~3 cm, drie keer gezien).
+3. Oorzaak van voeten die pas ~0,4 s in de stand of helemaal niet contact maken is niet onderzocht.
+4. De pootgroepen tillen op de klok op, ongeacht de steun.
+5. "muto stop" stopt de Python-gait niet tijdens het lopen; mutod verbindt niet zelf opnieuw na een USB-uitval van het onderstel.
+
+**Volgende stap:** eerst verder onderzoek naar looprobots met druk- of contactsensoren (zespoten, viervoeters/robothonden, Microduck)
+en hun softwaremechanismen, en wat daarvan bij dit project past; daarna pas weer bouwen of meten.
+

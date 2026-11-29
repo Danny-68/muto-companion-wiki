@@ -293,8 +293,8 @@ def main(argv):
             logger.stop()
         tele.stop()
         subprocess.run(["docker", "cp", "humble_run:/tmp/walk_log.csv", os.path.join(out, "walk_log.csv")], capture_output=True)
-        if args.compensate:
-            for name in ("compensatie.csv", "kanteling.csv"):
+        if args.gait == "phoenix":      # kanteling altijd (ook zonder compensatie, anders is er niets te vergelijken)
+            for name in ("kanteling.csv",) + (("compensatie.csv",) if args.compensate else ()):
                 subprocess.run(["docker", "cp", f"humble_run:/tmp/phoenix_logs/{name}", os.path.join(out, name)], capture_output=True)
     finally:
         close()

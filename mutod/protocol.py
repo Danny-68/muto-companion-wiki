@@ -38,8 +38,9 @@ MOTOR_ANGLE = 0x50
 ATTITUDE_ANGLE = 0x60
 BATTERY = 0x01           # alleen lezen, 1 byte (MutoLibCore: volt = byte / 100 * 8,4)
 FIRMWARE_VERSION = 0x07  # alleen lezen, 1 byte
+CALIBRATE = 0x28     # SCHRIJFT de gewrichtskalibratie [servo_id, hi, lo]; blijvend. Alleen via calibration.py (beveiligd)
 SERVO_OFFSET = 0x70  # ALLEEN LEZEN: gewrichtskalibratie-offset van een servo (verzoek-parameter = servo-id, antwoord 3 bytes
-                     # [id, hi, lo] big-endian signed). Schrijven (MutoLibCore CALIBRATE 0x28) is hier bewust niet gebouwd.
+                     # [id, hi, lo] big-endian signed). Schrijven gaat via CALIBRATE hierboven.
 IMU_RAW = 0x61
 EXEC_TIME = 0x2C  # servo-executietijd-register, gebruikt door phoenix_gait.py
 

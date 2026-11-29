@@ -171,6 +171,14 @@ class MutoHAL:
             raise MutoHALError(f"read_servo_offset({servo_id}): geen of ongeldig antwoord van STM32 ({raw.hex() or 'leeg'})")
         return struct.unpack('>h', bytes(data[1:3]))[0]
 
+    def write_servo_offset(self, servo_id: int, value: int):
+        """BLIJVENDE kalibratie van een servo schrijven (0x28). Niet rechtstreeks aanroepen: gebruik calibration.apply_offset()."""
+        servo_id = safety.validate_servo_id(servo_id)
+        if not -511 <= int(value) <= 511:
+            raise ValueError(f"offset {value} buiten bereik -511..511")
+        hi, lo = struct.pack('>h', int(value))
+        self._write_frame(protocol.CALIBRATE, [servo_id, hi, lo])
+
     def read_info(self) -> dict:
         """Firmwareversie en ruwe accuwaarde uit de STM32 (alleen lezen)."""
         out = {}

@@ -30,6 +30,7 @@ import time
 from . import ipc_types, protocol
 from .behavior import BehaviorStateMachine
 from .hal import MutoHAL, MutoHALError
+from . import calibration
 from .safety import Deadman
 
 log = logging.getLogger("mutod")
@@ -286,6 +287,14 @@ class Daemon:
                     except MutoHALError as exc:
                         errors[str(sid)] = str(exc)
                 return {"ok": not errors, "offsets": offsets, "errors": errors}
+            elif op == "calibrate_offset":      # SCHRIJFT blijvend in de STM32; alle regels in calibration.py
+                if not self.deadman.expired():
+                    raise ValueError("er is een recente bewegingsopdracht: kalibreren kan alleen bij stilstand")
+                with self.cmd_lock:
+                    res = calibration.apply_offset(self.hal, cmd["servo_id"], cmd["value"], cmd["expect"], cmd.get("confirm"))
+                log.warning("kalibratie servo %s: %s -> gevraagd %s, uitgelezen %s (ok=%s)",
+                            res["servo_id"], res["before"], res["requested"], res["after"], res["ok"])
+                return res
             elif op == "read_info":             # alleen lezen: firmwareversie + accu
                 with self.cmd_lock:
                     info = self.hal.read_info()

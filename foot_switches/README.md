@@ -61,3 +61,12 @@ Belangrijke bevindingen:
   `docs/calibration/` (herstellen: elke offset terugschrijven; het firmwareprogramma zelf zit niet in de back-up).
 - Nog open: loop-vergelijking met en zonder compensatie met zes poten; `mutod` verbindt niet zelf opnieuw na een USB-herverbinding.
 - `runs/20261128_kalibratie/foot_contact_legs.csv`: ruwe metingen van de sluit-hoogtes.
+
+## Stand 29 nov 2026
+- `leg_watcher.py`: laat bij stilstand loshangende poten zakken tot hun schakelaar sluit (stap 2 mm, max 12 mm, nooit omhoog,
+  deadman als fail-safe, stop- en kantelbewaking). Offline 14 checks met stijf-lichaam-simulator; eerste live proef op tapijt goed
+  (RF 4 mm, LR 8 mm, kanteling gelijk).
+- Sluit-hoogte LM na het vlak zetten via de STM32-kalibratie: 2,5 mm (was 4,1).
+- `walk_with_contacts.py` bewaart de kantelmeting nu ook zonder `--compensate`.
+- Loop-vergelijking run 1 (vlak, zonder compensatie, `runs/20261129_082358_phoenix60`): 0,501 m, zijdrift 6,5 cm, roll/pitch-bereik
+  1,7/1,9 graden, regelmatig tripod-patroon; RR-contact valt in elke stand kort weg. Runs 2-4 (met compensatie, boek) volgen.

@@ -72,7 +72,6 @@ try:
     check("5 ongeldige servo-id geweigerd", False)
 except Exception:
     check("5 ongeldige servo-id geweigerd", True)
-check("6 geen schrijfadres voor kalibratie in mutod (0x28 niet gebouwd)", not hasattr(MutoHAL, "calibrate") and "CALIBRATE =" not in open("/home/pi/mutod/protocol.py").read())
 class InfoSTM(FakeSTM):
     def write(self, b):
         self.sent.append(bytes(b))

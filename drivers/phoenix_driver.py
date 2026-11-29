@@ -68,13 +68,14 @@ CONTACT_LEGS = {0: 'RF', 1: 'RM', 2: 'RR', 3: 'LR', 4: 'LM', 5: 'LF'}   # poot-i
 # (foot_contact_legs.py). De compensator trekt dit van de gemeten landingshoogte af.
 # LET OP RM: sloot 0 van de 5 keer binnen sta-hoek + 1 stap (eerder 1x op 0,7 mm): sluit pas onder (veel) belasting, dus
 # onbetrouwbaar tot de schakelaar bijgesteld is; offset 0.
-SWITCH_OFFSET_MM = {'LF': 0.7, 'LM': 4.1, 'LR': 3.3, 'RF': 0.7, 'RM': 5.0, 'RR': 12.6}
+# LM opnieuw gemeten op 29 nov 2026, na het vlak zetten via de STM32-kalibratie: mediaan 2,5 mm (5x: 2,5-3,3; was 4,1).
+SWITCH_OFFSET_MM = {'LF': 0.7, 'LM': 2.5, 'LR': 3.3, 'RF': 0.7, 'RM': 5.0, 'RR': 12.6}
 # 28 nov 2026: correctie van de neutrale voetpositie per poot-index (radiaal_mm, z_mm), zie phoenix_gait.apply_neutral_adjust.
 # RM 4 mm lager omdat zijn schakelaar anders niet sluit (na verlagen sluit hij ~5 mm boven de nieuwe stand: offset 5.0).
-# LM (index 4) 17 mm radiaal naar buiten: kijktest 28 nov (user: "staat perfect" op commando-helling 17+4 = 21 graden t.o.v. de
-# firmware-sta-stand; in de gait hoort daar +17 mm bij, berekend met MutoLib-IK).
+# LM had hier 17 mm radiaal; sinds 29 nov 2026 zit die voethelling BLIJVEND in de STM32-kalibratie (servo 14: -31 -> 3,
+# servo 15: -75 -> 5, user: "D is goed"), dus hier niet nog eens (dubbel). Terugzetten: servo_calibrate.py restore --go.
 # Uitzetten (bv. voor een vergelijking) met PHOENIX_NO_CALIB=1; dan hoort bij RM ook offset 0.
-NEUTRAL_ADJUST_MM = {1: (0.0, -4.0), 4: (17.0, 0.0)}
+NEUTRAL_ADJUST_MM = {1: (0.0, -4.0)}
 CONTACT_STALE_S = 0.25
 
 SERIAL_PORT = '/dev/myserial'  # nog gebruikt in commentaar/logs; de daadwerkelijke

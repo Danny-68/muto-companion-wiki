@@ -18,7 +18,7 @@ def check(name, cond):
 HZ, CYCLE = 50, 1.6
 LEFT = (3, 4, 5)
 ALL = (0, 1, 2, 3, 4, 5)
-OFFS = {0: 0.7, 1: 0.0, 2: 12.6, 3: 3.3, 4: 4.1, 5: 0.7}      # gemeten sluit-hoogtes per poot-index
+OFFS = {0: 0.7, 1: 0.0, 2: 12.6, 3: 3.3, 4: 2.5, 5: 0.7}      # gemeten sluit-hoogtes per poot-index
 def run(book_mm=None, book_cycle=1, comp=True, lift=60.0, contacts_on=True, cycles=4, sensors=ALL, book_legs=LEFT):
     gait = GAITS["tripod"]; gait.lift_height = lift
     eng = PhoenixGait()
